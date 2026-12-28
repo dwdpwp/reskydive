@@ -1,9 +1,9 @@
 {
   "name": "reskydive",
   "productName": "Reskydive",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Reskydive — 本地语音与屏幕操控桌面 Agent",
+  "description": "Reskydive — 语音优先的 Windows 桌面 AI 操作助手",
   "author": "dwdpwp",
   "license": "MIT",
   "main": "dist-electron/main.js",
@@ -17,7 +17,11 @@
     "backend:setup": "node scripts/setup-backend.mjs",
     "backend:bundle": "node scripts/build-backend.mjs",
     "dist:zip": "pnpm run build && pnpm run backend:bundle && electron-builder --win zip",
-    "dist:dir": "pnpm run build && pnpm run backend:bundle && electron-builder --win dir"
+    "dist:dir": "pnpm run build && pnpm run backend:bundle && electron-builder --win dir",
+    "typecheck": "tsc --noEmit",
+    "e2e": "pnpm run build && node scripts/e2e.mjs",
+    "e2e:real": "pnpm run build && node scripts/e2e.mjs --mode real",
+    "dist:installer": "pnpm run build && pnpm run backend:bundle && electron-builder --win nsis"
   },
   "dependencies": {
     "ws": "^8.23.4"

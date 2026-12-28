@@ -8,12 +8,25 @@ const root = process.cwd();
 const shotsDir = path.join(root, 'docs', 'screenshots');
 mkdirSync(shotsDir, { recursive: true });
 
+/**
+ * One case per bar state. The renderer injects deterministic demo data for the
+ * requested view (bootstrap `smoke.view`) while still connecting to the local
+ * brain, so every screenshot doubles as a connectivity smoke test.
+ */
 const CASES = [
-  { theme: 'dark', view: 'home', name: 'home-dark.png' },
-  { theme: 'light', view: 'home', name: 'home-light.png' },
-  { theme: 'dark', view: 'settings', name: 'settings-dark.png' },
-  { theme: 'light', view: 'settings', name: 'settings-light.png' },
+  { view: 'idle', theme: 'dark', name: 'bar-idle.png' },
+  { view: 'listening', theme: 'dark', name: 'bar-listening.png' },
+  { view: 'working', theme: 'dark', name: 'bar-working.png' },
+  { view: 'reply', theme: 'dark', name: 'bar-reply.png' },
+  { view: 'approval', theme: 'dark', name: 'bar-approval.png' },
+  { view: 'settings', theme: 'dark', name: 'bar-settings.png' },
+  { view: 'history', theme: 'dark', name: 'bar-history.png' },
+  { view: 'setup', theme: 'dark', name: 'bar-setup.png' },
+  { view: 'idle-light', theme: 'light', name: 'bar-idle-light.png' },
 ];
+
+const OBSOLETE = ['home-dark.png', 'home-light.png', 'settings-dark.png', 'settings-light.png'];
+for (const file of OBSOLETE) rmSync(path.join(shotsDir, file), { force: true });
 
 function isAlive(pid) {
   if (!pid) return false;
@@ -45,9 +58,9 @@ function runCase(testCase, index) {
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
-      stderr += '\n[smoke] timed out after 50s, killing electron';
+      stderr += '\n[smoke] timed out after 60s, killing electron';
       child.kill();
-    }, 50000);
+    }, 60000);
 
     child.stdout.on('data', (chunk) => {
       stdout += chunk;
@@ -75,6 +88,8 @@ function runCase(testCase, index) {
         copyFileSync(payload.file, shot);
       }
       resolve({
+        view: testCase.view,
+        theme: testCase.theme,
         name: testCase.name,
         exitCode: code,
         payload,
@@ -97,10 +112,11 @@ for (let i = 0; i < CASES.length; i += 1) {
     result.backendAlive === false &&
     Boolean(result.shot);
   console.log(
-    `[smoke] ${result.name}: ${ok ? 'PASS' : 'FAIL'} ` +
+    `[smoke] ${result.name} (view=${result.view}, theme=${result.theme}): ${ok ? 'PASS' : 'FAIL'} ` +
       `(exit=${result.exitCode}, connected=${result.payload?.connected}, ` +
       `backendAlive=${result.backendAlive}, latency=${result.payload?.backend?.latencyMs}ms, ` +
-      `shortcut=${result.payload?.shortcut} registered=${result.payload?.shortcutRegistered})`,
+      `shortcut=${result.payload?.shortcut} registered=${result.payload?.shortcutRegistered}, ` +
+      `protected=${result.payload?.contentProtected})`,
   );
   if (!ok) {
     console.log('[smoke] payload:', JSON.stringify(result.payload));
@@ -122,4 +138,4 @@ if (failed.length > 0) {
   console.error(`[smoke] ${failed.length} case(s) failed`);
   process.exit(1);
 }
-console.log('[smoke] all cases passed');
+console.log(`[smoke] all ${results.length} cases passed`);

@@ -14,6 +14,21 @@ if (!existsSync(venvPython)) {
   process.exit(1);
 }
 
+// Bundled native / data-heavy packages. sherpa_onnx and onnxruntime ship
+// DLLs and runtime files that PyInstaller cannot discover from imports alone.
+const collectAll = [
+  'sherpa_onnx',
+  'onnxruntime',
+  'sounddevice',
+  'mss',
+  'websockets',
+  'uvicorn',
+  'httpx',
+  'certifi',
+  'numpy',
+  'PIL',
+];
+
 const args = [
   '-m',
   'PyInstaller',
@@ -42,11 +57,19 @@ const args = [
   'uvicorn.protocols.websockets.auto',
   '--hidden-import',
   'uvicorn.lifespan.on',
-  'app/server.py',
+  '--add-data',
+  `resources${path.delimiter}resources`,
 ];
 
+for (const pkg of collectAll) {
+  args.push('--collect-all', pkg);
+}
+args.push('server_entry.py');
+
 console.log('[backend] building reskydive-brain with PyInstaller');
+const started = Date.now();
 execFileSync(venvPython, args, { cwd: backendDir, stdio: 'inherit' });
+console.log(`[backend] PyInstaller finished in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 
 const exe = path.join(
   backendDir,

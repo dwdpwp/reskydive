@@ -1,10 +1,17 @@
 [project]
 name = "reskydive-brain"
-version = "0.1.0"
-description = "Reskydive local brain service (heartbeat + task channel)"
+version = "0.2.0"
+description = "Reskydive local brain service (v0.2 speech + vision computer-use backend)"
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.115",
   "uvicorn>=0.30",
   "websockets>=13",
+  "httpx>=0.27",
+  "numpy>=1.26",
+  "pillow>=10.0",
+  "mss>=9.0",
+  "sounddevice>=0.4.6",
+  "sherpa-onnx>=1.10",
+  "onnxruntime>=1.17",
 ]

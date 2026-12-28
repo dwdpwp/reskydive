@@ -1,5 +1,12 @@
-# Runtime dependencies of the Reskydive local brain (Phase 1).
-# Install with: uv pip install -r requirements.txt
+# Runtime dependencies of the Reskydive local brain (v0.2 speech/vision computer-use).
+# Install with: uv pip install -r requirements.txt --python .venv\Scripts\python.exe
 fastapi==0.170.0
 uvicorn==0.58.0
 websockets==17.4
+httpx>=0.27
+numpy>=1.26
+pillow>=10.0
+mss>=9.0
+sounddevice>=0.4.6
+sherpa-onnx>=1.10
+onnxruntime>=1.17

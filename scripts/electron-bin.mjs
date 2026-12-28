@@ -35,12 +35,17 @@ export function resolveElectronPath() {
 
 function isLowIntegrity(file) {
   try {
-    const out = execFileSync('icacls', [file], {
+    // Use the absolute path: some shells (MSYS) do not have System32 on PATH.
+    const icacls = process.env.SystemRoot
+      ? path.join(process.env.SystemRoot, 'System32', 'icacls.exe')
+      : 'icacls';
+    const out = execFileSync(icacls, [file], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     return /Low Mandatory Level/i.test(out);
   } catch {
-    return false;
+    // When icacls cannot be run, assume the worse and use the safe copy.
+    return true;
   }
 }

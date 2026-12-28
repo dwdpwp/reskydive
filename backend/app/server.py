@@ -1,45 +1,73 @@
-"""Reskydive local brain service.
+"""Reskydive local brain service (v0.2 voice/vision computer-use backend).
 
 Loopback-only HTTP + WebSocket service managed by the Electron shell.
 
 Routes:
-    GET  /health   liveness probe
-    WS   /ws       heartbeat and task channel
+    GET  /health          liveness probe (status/service/version/pid/uptimeMs)
+    WS   /v1/session      session protocol (``/ws`` is kept as an alias)
+    WS   /ws
 
-Phase 1 scope:
-    * heartbeat (ping / pong) used by the shell latency indicator
-    * task.create acknowledgement (execution engine lands in Phase 2)
-    * orderly shutdown and a parent-process watchdog so the service never
-      outlives the desktop shell as an orphan.
+Design:
+    * One shared :class:`app.agent.Agent` instance, one shared
+      :class:`app.audio.VoiceService`, many WebSocket clients.
+    * Every connected client owns a bounded send queue fed by
+      :meth:`Server.broadcast`; a slow client that fills its queue is dropped
+      without ever blocking the agent or the other clients.
+    * On connect the client immediately receives ``hello``, ``config``,
+      ``voice`` and ``state``.  Disconnecting never kills the running session;
+      reconnecting returns the current state/config.
+    * ``shutdown`` (or Ctrl+C) stops the agent + voice pipeline, lets uvicorn
+      exit and finally hard-exits if the process did not terminate in time.
+    * ``--parent-pid`` arms a watchdog so the brain never outlives the shell
+      as an orphan.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import logging
+import uuid
 import os
+import sys
 import threading
 import time
-import uuid
+from contextlib import asynccontextmanager
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
-SERVICE_NAME = "reskydive-brain"
-VERSION = "0.1.0"
-STARTED_AT = time.time()
+from . import SERVICE_NAME, VERSION
+from .agent import Agent
+from .audio import VoiceService
+from .config import ConfigStore
+from .history import HistoryStore
+from .llm import is_fake_mode
+
+log = logging.getLogger("reskydive.server")
+
+PLATFORM = sys.platform
+DEFAULT_PORT = 8765  # `python -m app.server` without --port
+CLIENT_QUEUE_MAXSIZE = 256
+INACTIVITY_NOTICE = "已闲置 10 分钟，已锁定。点击浮条或按麦克风解锁。"
 
 logging.basicConfig(
     level=logging.INFO,
-    format="[brain] %(asctime)s %(message)s",
+    format="[brain] %(asctime)s %(levelname)s %(name)s: %(message)s",
     datefmt="%H:%M:%S",
 )
-logger = logging.getLogger(SERVICE_NAME)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 # ---------------------------------------------------------------------------
-# Parent-process watchdog
+# Parent-process watchdog (kept from the Phase 1 skeleton)
 # ---------------------------------------------------------------------------
 
 
@@ -51,6 +79,7 @@ def _watch_parent_windows(parent_pid: int) -> None:
     kernel32 = ctypes.windll.kernel32
     handle = kernel32.OpenProcess(SYNCHRONIZE, False, parent_pid)
     if not handle:
+        # Parent already gone (or pid invalid): do not linger as an orphan.
         os._exit(0)
     while True:
         if kernel32.WaitForSingleObject(handle, 2000) == WAIT_OBJECT_0:
@@ -70,123 +99,757 @@ def start_parent_watchdog(parent_pid: int) -> None:
     if parent_pid <= 0 or parent_pid == os.getpid():
         return
     target = _watch_parent_windows if os.name == "nt" else _watch_parent_posix
-    thread = threading.Thread(
-        target=target, args=(parent_pid,), daemon=True, name="parent-watchdog"
-    )
+    thread = threading.Thread(target=target, args=(parent_pid,), daemon=True, name="parent-watchdog")
     thread.start()
-    logger.info("parent watchdog armed pid=%s", parent_pid)
+    log.info("parent watchdog armed pid=%s", parent_pid)
 
 
 # ---------------------------------------------------------------------------
-# Application
+# WebSocket client wrapper
 # ---------------------------------------------------------------------------
 
-app = FastAPI(
-    title="Reskydive Brain",
-    version=VERSION,
-    docs_url=None,
-    redoc_url=None,
-    openapi_url=None,
-)
+
+class Client:
+    """One connected UI with its own bounded outbound queue."""
+
+    def __init__(self, ws: WebSocket) -> None:
+        self.ws = ws
+        self.queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=CLIENT_QUEUE_MAXSIZE)
+        self.sender: asyncio.Task | None = None
+        self.closed = False
+        self.connected_at = time.time()
+
+    def start(self) -> None:
+        self.sender = asyncio.create_task(self._sender_loop(), name="ws-sender")
+
+    async def _sender_loop(self) -> None:
+        try:
+            while True:
+                event = await self.queue.get()
+                if event is None:
+                    break
+                await self.ws.send_json(event)
+        except (WebSocketDisconnect, RuntimeError, ConnectionError, OSError):
+            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a broken socket only affects this client
+            log.debug("ws sender stopped unexpectedly", exc_info=True)
+        finally:
+            self.closed = True
+            server = getattr(self, "owner", None)
+            if server is not None:
+                server.clients.discard(self)
+
+    def enqueue(self, event: dict[str, Any]) -> bool:
+        if self.closed:
+            return False
+        try:
+            self.queue.put_nowait(event)
+            return True
+        except asyncio.QueueFull:
+            # Slow client: drop it (never block the broadcaster).
+            self.closed = True
+            return False
 
 
-@app.get("/health")
-async def health() -> dict:
-    return {
-        "status": "ok",
-        "service": SERVICE_NAME,
-        "version": VERSION,
-        "pid": os.getpid(),
-        "uptimeMs": int((time.time() - STARTED_AT) * 1000),
-    }
+# ---------------------------------------------------------------------------
+# Server
+# ---------------------------------------------------------------------------
 
 
-@app.websocket("/ws")
-async def websocket_channel(ws: WebSocket) -> None:
-    await ws.accept()
-    await ws.send_json(
-        {
+class Server:
+    """Owns the shared agent/voice services and the WebSocket fan-out."""
+
+    def __init__(
+        self,
+        *,
+        config: ConfigStore | None = None,
+        history: HistoryStore | None = None,
+        agent: Agent | None = None,
+        voice: VoiceService | None = None,
+        auto_voice: bool = True,
+    ) -> None:
+        self.config = config
+        self.history = history
+        self.agent = agent
+        self.voice = voice
+        self.auto_voice = auto_voice
+        self.clients: set[Client] = set()
+        self.started_at = time.time()
+        self.started = False
+        self.shutdown_requested = False
+        self._shutting_down = False
+        self._exit_event: asyncio.Event | None = None
+        self._uvicorn: Any = None
+        self._cleanup_task: asyncio.Task | None = None
+        self._bg_tasks: set[asyncio.Task] = set()
+        self._started_flag = False
+
+    # -- lifecycle -----------------------------------------------------------
+
+    @property
+    def data_dir(self) -> Any:
+        return self.config.data_dir if self.config is not None else None
+
+    async def startup(self) -> None:
+        if self._started_flag:
+            return
+        self._started_flag = True
+        self.started_at = time.time()
+        if self._exit_event is None:
+            try:
+                self._exit_event = asyncio.Event()
+            except Exception:
+                self._exit_event = None
+        if self.config is None:
+            self.config = ConfigStore()
+        if self.history is None:
+            self.history = HistoryStore(self.config.data_dir)
+        if self.agent is None:
+            self.agent = Agent(self.config, history=self.history, emitter=self.broadcast)
+        self.agent.broadcast = self.broadcast
+        await self.agent.start()
+
+        # Screenshot retention: on startup and then once per hour.
+        try:
+            res = self.history.cleanup_screenshots()
+            log.info("screenshot cleanup at startup: %s", res)
+        except Exception:
+            log.exception("startup screenshot cleanup failed")
+        if self._cleanup_task is None or self._cleanup_task.done():
+            self._cleanup_task = asyncio.create_task(self._cleanup_loop(), name="screenshot-cleanup")
+
+        if self.voice is None and self.auto_voice:
+            self.voice = VoiceService(
+                self.config,
+                emit=self._on_voice_event,
+                on_partial=self._on_voice_partial,
+                on_final=self._on_voice_final,
+                on_listening=self._on_voice_listening,
+                on_notice=self._on_voice_notice,
+            )
+        if self.voice is not None:
+            await self.voice.start()
+        self.started = True
+        log.info(
+            "brain %s started pid=%d data_dir=%s fake_llm=%s",
+            VERSION,
+            os.getpid(),
+            self.config.data_dir,
+            is_fake_mode(),
+        )
+
+    async def shutdown(self) -> None:
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        task, self._cleanup_task = self._cleanup_task, None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        for t in list(self._bg_tasks):
+            if not t.done():
+                t.cancel()
+        for client in list(self.clients):
+            await self._safe_close(client.ws)
+        self.clients.clear()
+        if self.voice is not None:
+            try:
+                await self.voice.shutdown()
+            except Exception:
+                log.exception("voice shutdown failed")
+        if self.agent is not None:
+            try:
+                await self.agent.shutdown()
+            except Exception:
+                log.exception("agent shutdown failed")
+        self._started_flag = False
+        self.started = False
+        log.info("brain stopped")
+
+    async def _cleanup_loop(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(3600)
+                try:
+                    res = self.history.cleanup_screenshots() if self.history is not None else None
+                    log.info("hourly screenshot cleanup: %s", res)
+                except Exception:
+                    log.exception("hourly screenshot cleanup failed")
+        except asyncio.CancelledError:
+            raise
+
+    # -- exit control ----------------------------------------------------------
+
+    def attach_uvicorn(self, server: Any) -> None:
+        self._uvicorn = server
+
+    async def wait_exit_request(self) -> None:
+        if self._exit_event is None:
+            self._exit_event = asyncio.Event()
+        await self._exit_event.wait()
+
+    def request_exit(self, delay: float = 0.15) -> None:
+        """Schedule a graceful exit (used by the ``shutdown`` command)."""
+        self.shutdown_requested = True
+        loop = asyncio.get_running_loop()
+
+        async def _do() -> None:
+            await asyncio.sleep(delay)
+            if self._exit_event is not None:
+                self._exit_event.set()
+            if self._uvicorn is not None and not _env_flag("RESKYDIVE_NO_EXIT"):
+                # Belt and braces: if uvicorn does not exit in time, hard-exit.
+                loop.call_later(5.0, os._exit, 0)
+
+        try:
+            t = asyncio.create_task(_do(), name="server-exit")
+            self._bg_tasks.add(t)
+            t.add_done_callback(self._bg_tasks.discard)
+        except Exception:
+            log.exception("failed to schedule exit")
+
+    # -- broadcast -------------------------------------------------------------
+
+    def _spawn(self, coro: Any) -> asyncio.Task:
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+
+        def _done(t: asyncio.Task) -> None:
+            self._bg_tasks.discard(t)
+            if not t.cancelled():
+                try:
+                    t.exception()
+                except Exception:
+                    pass
+
+        task.add_done_callback(_done)
+        return task
+
+    def _send(self, client: Client, event: dict[str, Any]) -> bool:
+        ok = client.enqueue(event)
+        if not ok:
+            self._drop_client(client)
+        return ok
+
+    def broadcast(self, event: dict[str, Any]) -> None:
+        """Enqueue ``event`` for every connected client (non-blocking)."""
+        if not isinstance(event, dict):
+            return
+        dead: list[Client] = []
+        for client in list(self.clients):
+            if not client.enqueue(event):
+                dead.append(client)
+        for client in dead:
+            self._drop_client(client)
+
+    def _drop_client(self, client: Client) -> None:
+        client.closed = True
+        self.clients.discard(client)
+        sender = client.sender
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        if sender is not None and sender is not current and not sender.done():
+            sender.cancel()
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(self._safe_close(client.ws))
+        except RuntimeError:
+            pass
+
+    @staticmethod
+    async def _safe_close(ws: WebSocket) -> None:
+        try:
+            await ws.close(code=1000)
+        except Exception:
+            pass
+
+    # -- voice callbacks ---------------------------------------------------------
+
+    def _on_voice_event(self, event: dict[str, Any]) -> None:
+        if not isinstance(event, dict):
+            return
+        if event.get("type") == "audio":
+            # Protocol keeps only level/speaking on the audio event.
+            self.broadcast(
+                {
+                    "type": "audio",
+                    "level": float(event.get("level", 0.0)),
+                    "speaking": bool(event.get("speaking", False)),
+                }
+            )
+            return
+        self.broadcast(event)
+
+    def _on_voice_partial(self, text: str) -> None:
+        if self.agent is not None:
+            self.agent.publish_user_partial(text)
+
+    def _on_voice_listening(self, active: bool) -> None:
+        if self.agent is not None:
+            self.agent.set_listening(bool(active))
+
+    def _on_voice_final(self, text: str) -> None:
+        clean = str(text or "").strip()
+        if self.agent is not None and clean:
+            self.agent.handle_message({"type": "user_text", "text": clean, "source": "voice"})
+
+    def _on_voice_notice(self, text: str) -> None:
+        self.broadcast({"type": "notice", "level": "warn", "message": str(text)})
+
+    # -- protocol helpers ------------------------------------------------------------
+
+    def _hello(self) -> dict[str, Any]:
+        cfg = self.config.get() if self.config is not None else {}
+        voice_state = self.voice.voice_info() if self.voice is not None else {
+            "enabled": False,
+            "asrReady": False,
+            "mode": "local",
+            "downloading": None,
+            "error": None,
+        }
+        shortcut = ""
+        try:
+            shortcut = str((cfg.get("shortcut") or {}).get("toggle") or "Alt+Space")
+        except Exception:
+            shortcut = "Alt+Space"
+        return {
             "type": "hello",
             "service": SERVICE_NAME,
             "version": VERSION,
             "pid": os.getpid(),
             "time": int(time.time() * 1000),
+            "state": self.agent.state if self.agent is not None else "idle",
+            "config": self.config.public() if self.config is not None else {},
+            "voice": voice_state,
+            "platform": PLATFORM,
+            "shortcut": shortcut,
         }
-    )
-    try:
-        while True:
-            raw = await ws.receive_text()
-            try:
-                message = json.loads(raw)
-            except (ValueError, TypeError):
-                await ws.send_json({"type": "error", "error": "invalid_json"})
-                continue
-            if not isinstance(message, dict):
-                await ws.send_json({"type": "error", "error": "invalid_message"})
-                continue
 
-            kind = message.get("type")
-            now_ms = int(time.time() * 1000)
+    def _config_event(self) -> dict[str, Any]:
+        return {"type": "config", "config": self.config.public() if self.config is not None else {}}
 
-            if kind == "ping":
-                await ws.send_json(
-                    {"type": "pong", "t": message.get("t"), "serverTime": now_ms}
-                )
-            elif kind == "task.create":
-                raw_id = message.get("id")
-                task_id = raw_id if isinstance(raw_id, str) and raw_id else uuid.uuid4().hex
-                text = message.get("text") if isinstance(message.get("text"), str) else ""
-                logger.info("task queued id=%s chars=%d", task_id, len(text))
-                await ws.send_json(
+    def _voice_event(self) -> dict[str, Any]:
+        if self.voice is not None:
+            return self.voice.voice_event()
+        return {
+            "type": "voice",
+            "enabled": False,
+            "asrReady": False,
+            "mode": "local",
+            "downloading": None,
+            "error": None,
+        }
+
+    def _state_event(self) -> dict[str, Any]:
+        if self.agent is not None:
+            return self.agent.state_event()
+        return {"type": "state", "state": "idle", "detail": "", "since": int(time.time() * 1000)}
+
+    @staticmethod
+    def _error_event(message: str, fatal: bool = False) -> dict[str, Any]:
+        return {"type": "error", "message": str(message), "fatal": bool(fatal)}
+
+    # -- WebSocket endpoint -----------------------------------------------------------
+
+    async def handle_websocket(self, ws: WebSocket) -> None:
+        await ws.accept()
+        client = Client(ws)
+        client.owner = self  # type: ignore[attr-defined]
+        self.clients.add(client)
+        client.start()
+        try:
+            # Initial snapshot: hello, config, voice, state (in this order).
+            self._send(client, self._hello())
+            self._send(client, self._config_event())
+            self._send(client, self._voice_event())
+            self._send(client, self._state_event())
+
+            while not client.closed:
+                try:
+                    raw = await ws.receive()
+                except WebSocketDisconnect:
+                    break
+                mtype = raw.get("type")
+                if mtype == "websocket.disconnect":
+                    break
+                if mtype != "websocket.receive":
+                    continue
+                text = raw.get("text")
+                data = raw.get("bytes")
+                if text is None and data is None:
+                    continue
+                if text is None:
+                    try:
+                        text = data.decode("utf-8")  # type: ignore[union-attr]
+                    except Exception:
+                        self._send(client, self._error_event("消息解码失败"))
+                        continue
+                try:
+                    message = json.loads(text)
+                except (ValueError, TypeError):
+                    self._send(client, self._error_event("消息不是合法 JSON"))
+                    continue
+                if not isinstance(message, dict) or not message.get("type"):
+                    self._send(client, self._error_event("消息缺少 type"))
+                    continue
+                try:
+                    await self._handle_client_message(client, message)
+                except Exception as exc:  # noqa: BLE001 - never kill the connection on handler bugs
+                    log.exception("client message handler failed type=%s", message.get("type"))
+                    self._send(client, self._error_event(f"处理消息失败：{exc}"))
+        except WebSocketDisconnect:
+            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("websocket session error")
+        finally:
+            self._drop_client(client)
+
+    async def _handle_client_message(self, client: Client, msg: dict[str, Any]) -> None:
+        mtype = str(msg.get("type") or "")
+        agent = self.agent
+
+        if mtype == "ping":
+            self._send(client, {"type": "pong", "t": msg.get("t")})
+            return
+
+        if mtype == "user_text":
+            text = str(msg.get("text") or "").strip()
+            if text and agent is not None:
+                agent.handle_message({"type": "user_text", "text": text})
+            return
+
+        if mtype == "stop":
+            if agent is not None:
+                agent.handle_message({"type": "stop"})
+            return
+
+        if mtype == "unlock":
+            if agent is not None:
+                agent.handle_message({"type": "unlock"})
+            return
+
+        if mtype == "approval_response":
+            if agent is not None:
+                agent.handle_message(
                     {
-                        "type": "task.ack",
-                        "id": task_id,
-                        "epoch": message.get("epoch"),
-                        "status": "queued",
-                        "text": text,
-                        "receivedAt": now_ms,
+                        "type": "approval_response",
+                        "id": msg.get("id"),
+                        "allow": msg.get("allow"),
                     }
                 )
-            elif kind == "shutdown":
-                await ws.send_json({"type": "bye", "time": now_ms})
-                await ws.close(code=1000)
+            return
+
+        if mtype == "set_config":
+            await self._apply_set_config(client, msg)
+            return
+
+        if mtype == "get_config":
+            self._send(client, self._config_event())
+            return
+
+        if mtype == "get_history":
+            limit = self._safe_int(msg.get("limit"), 30)
+            items = self.history.list_history(limit) if self.history is not None else []
+            self._send(client, {"type": "history", "items": items})
+            return
+
+        if mtype == "get_history_detail":
+            sid = msg.get("id")
+            if sid is None:
+                sid = msg.get("sessionId")
+            detail = self.history.get_detail(str(sid or "")) if self.history is not None else None
+            if detail is None:
+                self._send(client, self._error_event("未找到该会话"))
                 return
-            else:
-                await ws.send_json(
-                    {"type": "error", "error": "unknown_type", "requestType": kind}
-                )
-    except WebSocketDisconnect:
-        logger.info("shell disconnected")
-    except Exception as exc:  # noqa: BLE001 - keep serving other clients
-        logger.warning("websocket error: %s", exc)
+            payload = {"type": "history_detail"}
+            payload.update(detail)
+            self._send(client, payload)
+            return
+
+        if mtype == "clear_history":
+            if self.history is not None:
+                self.history.clear_history()
+            self.broadcast({"type": "history", "items": []})
+            return
+
+        if mtype == "get_memory":
+            limit = self._safe_int(msg.get("limit"), 100)
+            items = self.history.list_memory(limit) if self.history is not None else []
+            self._send(client, {"type": "memory", "items": items})
+            return
+
+        if mtype == "clear_memory":
+            if self.history is not None:
+                self.history.clear_memory()
+            self.broadcast({"type": "memory", "items": []})
+            return
+
+        if mtype == "delete_memory":
+            mid = msg.get("id")
+            if self.history is not None:
+                self.history.delete_memory(mid)  # type: ignore[arg-type]
+            items = self.history.list_memory(100) if self.history is not None else []
+            self._send(client, {"type": "memory", "items": items})
+            return
+
+        if mtype == "import_external":
+            res = self.config.import_external()
+            self._send(
+                client,
+                {
+                    "type": "import_result",
+                    "ok": bool(res.get("ok")),
+                    "message": str(res.get("message") or ""),
+                    "config": res.get("config") or self.config.public(),
+                },
+            )
+            self.broadcast(self._config_event())
+            if self.voice is not None:
+                await self.voice.reload()
+            return
+
+        if mtype == "test_llm":
+            self._spawn(self._test_llm_task(client, msg))
+            return
+
+        if mtype == "shutdown":
+            log.info("shutdown requested by client")
+            self.broadcast({"type": "notice", "level": "info", "message": "服务正在关闭。"})
+            self.request_exit()
+            return
+
+        self._send(client, self._error_event(f"未知消息类型：{mtype}"))
+        log.info("ignored unknown client message type=%s", mtype)
+
+    # -- set_config ---------------------------------------------------------------
+
+    async def _apply_set_config(self, client: Client, msg: dict[str, Any]) -> None:
+        patch = msg.get("patch")
+        if not isinstance(patch, dict):
+            self._send(client, self._error_event("set_config 缺少 patch 对象"))
+            return
+        try:
+            changed = self.config.update(patch)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("config update failed")
+            self._send(client, self._error_event(f"配置保存失败：{exc}"))
+            return
+        log.info("config updated keys=%s", ",".join(changed) if changed else "(none)")
+        self.broadcast(self._config_event())
+        # Docs: after set_config reply with config + voice. VoiceService.reload
+        # restart only when its own signature changed (otherwise it just
+        # republishes the current voice state).
+        if self.voice is not None:
+            try:
+                await self.voice.reload()
+            except Exception:
+                log.exception("voice reload failed")
+                self.broadcast(self._voice_event())
+
+    # -- test_llm -------------------------------------------------------------------
+
+    async def _test_llm_task(self, client: Client, msg: dict[str, Any]) -> None:
+        ok, message = await self.test_llm(msg)
+        self._send(client, {"type": "test_result", "ok": ok, "message": message})
+
+    async def test_llm(self, msg: dict[str, Any]) -> tuple[bool, str]:
+        if is_fake_mode():
+            return True, "连接成功（模拟模式，0 ms）"
+        cfg = self.config.get() if self.config is not None else {}
+        llm = cfg.get("llm") or {}
+        base = str(msg.get("baseUrl") or llm.get("baseUrl") or "").strip().rstrip("/")
+        model = str(msg.get("model") or llm.get("model") or "").strip()
+        key = msg.get("apiKey")
+        if not isinstance(key, str) or not key or key == "__clear__":
+            key = str(llm.get("apiKey") or "")
+        if not base or not model:
+            return False, "请先配置 Base URL 和模型名称"
+        url = base + "/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        if "opencode.ai" in base.lower() or str(key).startswith("oc_sk_"):
+            sid = "ses_reskydive_" + uuid.uuid4().hex[:16]
+            headers["x-opencode-session"] = sid
+            headers["X-SkyDive-Session-Id"] = sid
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 8,
+            "stream": False,
+        }
+        import httpx
+
+        started = time.perf_counter()
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as hc:
+                resp = await hc.post(url, headers=headers, json=payload)
+        except Exception as exc:  # noqa: BLE001
+            return False, f"连接失败：{type(exc).__name__}: {exc}"
+        elapsed = int((time.perf_counter() - started) * 1000)
+        if resp.status_code == 200:
+            try:
+                body = resp.json()
+                if isinstance(body, dict) and body.get("error"):
+                    err = body["error"]
+                    detail = err.get("message") if isinstance(err, dict) else str(err)
+                    return False, f"连接失败：{detail}"[:300]
+            except ValueError:
+                pass
+            return True, f"连接成功（{elapsed} ms）"
+        snippet = resp.text[:200].replace("\n", " ")
+        return False, f"连接失败（HTTP {resp.status_code}）：{snippet}"
+
+    @staticmethod
+    def _safe_int(value: Any, default: int) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
+
+    # -- health ---------------------------------------------------------------------
+
+    def health(self) -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "service": SERVICE_NAME,
+            "version": VERSION,
+            "pid": os.getpid(),
+            "uptimeMs": int((time.time() - self.started_at) * 1000),
+        }
 
 
-def main() -> None:
+# ---------------------------------------------------------------------------
+# FastAPI app
+# ---------------------------------------------------------------------------
+
+
+def create_app(server: Server | None = None) -> FastAPI:
+    srv = server if server is not None else Server()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        await srv.startup()
+        try:
+            yield
+        finally:
+            await srv.shutdown()
+
+    application = FastAPI(
+        title="Reskydive Brain",
+        version=VERSION,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
+    )
+    application.state.server = srv
+
+    @application.get("/health")
+    async def health() -> dict[str, Any]:
+        return srv.health()
+
+    @application.websocket("/v1/session")
+    async def ws_session(ws: WebSocket) -> None:
+        await srv.handle_websocket(ws)
+
+    @application.websocket("/ws")
+    async def ws_alias(ws: WebSocket) -> None:
+        await srv.handle_websocket(ws)
+
+    return application
+
+
+# Default app for ``uvicorn app.server:app`` style launches.
+app = create_app()
+
+
+# ---------------------------------------------------------------------------
+# Entrypoint
+# ---------------------------------------------------------------------------
+
+
+async def _serve(srv: Server, args: argparse.Namespace) -> None:
+    application = create_app(srv)
+    config = uvicorn.Config(
+        application,
+        host=args.host,
+        port=args.port,
+        log_level="warning",
+        access_log=False,
+        lifespan="on",
+    )
+    uv = uvicorn.Server(config)
+    srv.attach_uvicorn(uv)
+    serve_task = asyncio.create_task(uv.serve(), name="uvicorn-serve")
+    exit_task = asyncio.create_task(srv.wait_exit_request(), name="wait-exit")
+    try:
+        done, _pending = await asyncio.wait({serve_task, exit_task}, return_when=asyncio.FIRST_COMPLETED)
+        if exit_task in done and not serve_task.done():
+            uv.should_exit = True
+            try:
+                await asyncio.wait_for(serve_task, timeout=4.0)
+            except asyncio.TimeoutError:
+                log.warning("uvicorn did not exit in time; hard exit")
+                serve_task.cancel()
+        elif serve_task in done:
+            exit_task.cancel()
+            try:
+                await serve_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                log.exception("uvicorn server failed")
+    finally:
+        for t in (exit_task,):
+            if not t.done():
+                t.cancel()
+        try:
+            await asyncio.gather(exit_task, return_exceptions=True)
+        except Exception:
+            pass
+        await srv.shutdown()
+
+
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog=SERVICE_NAME)
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--parent-pid", type=int, default=0, dest="parent_pid")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.host not in ("127.0.0.1", "localhost"):
         parser.error("reskydive-brain only binds to loopback")
 
     start_parent_watchdog(args.parent_pid)
-    logger.info(
-        "%s %s listening on http://%s:%d pid=%d",
+    log.info(
+        "%s %s listening on http://%s:%d pid=%d (fake_llm=%s)",
         SERVICE_NAME,
         VERSION,
         args.host,
         args.port,
         os.getpid(),
+        is_fake_mode(),
     )
-    uvicorn.run(
-        app,
-        host=args.host,
-        port=args.port,
-        log_level="warning",
-        access_log=False,
-    )
+    srv = Server()
+    try:
+        asyncio.run(_serve(srv, args))
+    except KeyboardInterrupt:
+        pass
+    # Hard-exit guard in case some non-daemon thread (sounddevice / sherpa)
+    # keeps the interpreter alive after the graceful shutdown.
+    if not _env_flag("RESKYDIVE_NO_EXIT"):
+        time.sleep(0.05)
+        os._exit(0)
 
 
 if __name__ == "__main__":

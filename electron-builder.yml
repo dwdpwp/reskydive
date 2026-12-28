@@ -12,10 +12,23 @@ files:
 extraResources:
   - from: backend/dist/reskydive-brain.exe
     to: brain/reskydive-brain.exe
+  - from: backend/resources/models/silero_vad.onnx
+    to: models/silero_vad.onnx
 asar: true
 npmRebuild: false
 win:
   icon: assets/icon.ico
   target:
+    - nsis
     - zip
   artifactName: Reskydive-${version}-win-x64.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Reskydive
+  artifactName: Reskydive-Setup-${version}-x64.${ext}
+  installerLanguages:
+    - zh_CN

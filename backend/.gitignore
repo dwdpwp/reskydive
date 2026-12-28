@@ -1,0 +1,12 @@
+# Local dev / test artifacts for the Python brain (never commit secrets or runtime data)
+.venv/
+.data/
+.test-data/
+build/
+dist/
+*.spec
+*.egg-info/
+__pycache__/
+*.pyc
+reskydive-*/
+.exe-test-*/

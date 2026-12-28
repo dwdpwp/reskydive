@@ -1,10 +1,20 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import App from './App';
-import './styles.css';
+import Bar from './Bar';
+import Overlay from './Overlay';
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+const isOverlay = window.location.hash === '#/overlay';
+
+if (isOverlay) {
+  document.documentElement.classList.add('rd-overlay-mode');
+  document.title = 'Reskydive Overlay';
+} else {
+  document.title = 'Reskydive';
+}
+
+const container = document.getElementById('root');
+if (container) {
+  createRoot(container).render(
+    <StrictMode>{isOverlay ? <Overlay /> : <Bar />}</StrictMode>,
+  );
+}
