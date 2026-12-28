@@ -31,6 +31,9 @@ mkdirSync(outDir, { recursive: true });
 const dataDir = path.join(outDir, 'data');
 const logPath = path.join(outDir, 'electron.log');
 const cdpPort = mode === 'real' ? 9344 : 9343;
+// Optional: drive a packaged build instead of the dev electron app, e.g.
+//   E2E_EXE="C:/path/win-unpacked/Reskydive.exe" node scripts/e2e.mjs --mode fake
+const packagedExe = process.env.E2E_EXE ? path.resolve(process.env.E2E_EXE) : '';
 
 const FAKE_SCRIPT = {
   fast: [
@@ -259,7 +262,7 @@ async function clickSelector(cdp, selector) {
 }
 
 async function main() {
-  const electronPath = resolveElectronPath();
+  const electronPath = packagedExe || resolveElectronPath();
   const env = { ...process.env };
   env.RESKYDIVE_DATA_DIR = dataDir;
   if (mode === 'fake') {
@@ -278,8 +281,10 @@ async function main() {
 
   const child = spawn(
     electronPath,
-    ['.', `--remote-debugging-port=${cdpPort}`, '--remote-allow-origins=*'],
-    { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] },
+    packagedExe
+      ? [`--remote-debugging-port=${cdpPort}`, '--remote-allow-origins=*']
+      : ['.', `--remote-debugging-port=${cdpPort}`, '--remote-allow-origins=*'],
+    { cwd: packagedExe ? path.dirname(electronPath) : root, env, stdio: ['ignore', 'pipe', 'pipe'] },
   );
   let childStdout = '';
   let childStderr = '';

@@ -1,50 +1,97 @@
 # Reskydive
 
-Reskydive 是一款运行在本机的 Windows 桌面 AI 操作助手：用自然语言描述任务，由本地大脑理解并代为操作电脑。界面简洁克制，数据与执行保持在本地。
+Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬浮一条玻璃质感的语音条，**你说一句话，它看着屏幕、移动光标、点击、输入、画标注，把电脑上的事替你做掉**。模型、语音、记忆与历史全部在你的本机进程里运行，界面只有一条浮条，没有侧边栏和聊天窗口。
 
-当前版本：**v0.1.0（阶段一）**
+当前版本：**v0.2.0**（语音优先电脑操作代理）
 
-## 当前进度
+## 它是什么
 
-| 阶段 | 内容 | 状态 |
-| --- | --- | --- |
-| 阶段一 | 项目结构、Electron 主悬浮窗、Python 本地服务与进程清理 | 已完成 |
-| 阶段二 | Windows 执行层（DPI 截屏、UIA、虚拟光标、剪贴板输入、System 0） | 计划中 |
-| 阶段三 | 本地语音管线、性能浮标、模型接入、安全锁与熔断 | 计划中 |
-| 阶段四 | 点击截图回看、首启引导、Windows 安装包与 zip 打包 | 计划中 |
-
-## 阶段一功能
-
-- 无边框主悬浮窗，石墨黑底（`#111315`）配翡翠绿 / 薄荷青（`#10B981` / `#2DD4BF`），支持深色 / 浅色主题切换
-- 全局呼出快捷键，默认 `Alt + Space`，可在设置页直接录制改键
-- 系统托盘：单击显示 / 隐藏窗口，右键菜单支持显示主窗口、打开设置、彻底退出
-- 关闭按钮收起到托盘；任务栏图标可正常最小化 / 恢复；退出时终止本地服务进程，避免残留
-- 截图隐身：主窗口启用 `setContentProtection(true)`（`WDA_EXCLUDEFROMCAPTURE`）
-- Python 本地服务：仅监听 `127.0.0.1`，自动绑定空闲端口；HTTP `/health` 与 WebSocket `/ws` 心跳（ping / pong），主进程实时显示连接状态与延迟
-- 主界面输入框支持 Enter 发送、Shift + Enter 换行、IME 组合输入保护；任务由本地服务确认接收并显示在「任务记录」中（执行引擎在阶段二接入）
-- 设置页：主题、全局呼出快捷键、窗口置顶、本地服务状态（连接状态 / 心跳延迟 / 端口）、版本
-- 输入框与设置控件保留完整的复制、剪切、粘贴、全选、撤销快捷键
+- **语音优先**：按一下麦克风（或直接打字）说出任务，例如「把桌面上的会议纪要整理成三条要点」「帮我在浏览器里搜一下今天的新闻」「在屏幕上画一颗爱心」。
+- **看着屏幕操作电脑**：每一步先截屏理解当前画面，再执行动作（点击、输入、拖动、滚动、快捷键、打开应用/网址），循环直到完成，最多 50 步。
+- **画在屏幕上**：模型可以调用叠加层，用红笔 / 荧光笔在屏幕上画图、圈重点、写标注，文字提示条同步显示在屏幕底部。
+- **说人话，也记得住**：回答直接显示在浮条上；任务结束自动总结可长期保留的记忆，系统设置与文件调整可跨任务复用。
+- **安全可控**：模型在发送消息、提交表单、删除、支付等「对外或不可逆」动作前会先弹出确认卡片，只有点击按钮才算同意；随时可按 Esc 或点红色停止按钮中断。
 
 ## 界面预览
 
-![首页 · 深色](docs/screenshots/home-dark.png)
+| 待命 | 聆听 |
+| --- | --- |
+| ![浮条 · 待命](docs/screenshots/bar-idle.png) | ![浮条 · 聆听](docs/screenshots/bar-listening.png) |
 
-![设置 · 浅色](docs/screenshots/settings-light.png)
+| 执行中 | 完成并回答（真实模型） |
+| --- | --- |
+| ![浮条 · 执行中](docs/screenshots/bar-working.png) | ![浮条 · 回答](docs/screenshots/bar-reply-real.png) |
 
-## 技术栈
+| 设置 | 需要你确认 |
+| --- | --- |
+| ![设置](docs/screenshots/bar-settings.png) | ![确认](docs/screenshots/bar-approval.png) |
 
-- 桌面壳：Electron 43 + React 19 + TypeScript + Vite
-- 本地服务：Python 3.12 + FastAPI + Uvicorn + WebSocket
-- 通信：`127.0.0.1` 随机空闲端口，HTTP `/health` + WebSocket `/ws`
-- 主进程与渲染层隔离：`contextIsolation`、`sandbox`、禁用 `nodeIntegration`，仅通过 preload 暴露白名单 IPC
+![历史记录](docs/screenshots/bar-history.png)
+
+**真实模型 E2E 运行中在屏幕上画出的爱心**（叠加层透明、鼠标穿透，不会挡住下面的操作）：
+
+![屏幕上画出的爱心](docs/screenshots/overlay-heart.png)
+
+> 以上部分截图为界面演示数据，用于展示各状态外观；`bar-reply-real.png` 与 `overlay-heart.png` 来自真实模型端到端运行。
+
+## 功能特性
+
+### 悬浮语音条
+- 顶部居中的胶囊玻璃浮条，无边框、置顶、可拖动到任意位置（位置自动记忆），可在设置里切换顶部 / 底部
+- 全局快捷键 `Alt + Space` 显示 / 隐藏浮条；托盘左键同效，右键菜单可打开设置或退出
+- 深色 / 浅色 / 跟随系统三套外观；浅色浮条带白色高光描边
+- 点击输入框直接打字提问；`Enter` 发送，`Shift + Enter` 换行，输入法组合输入不误触发
+- 回答在浮条内展开成可滚动的气泡面板，语音识别文字实时显示
+
+### 语音输入（本地优先）
+- 点麦克风即开始连续聆听，浮条显示实时频谱与识别中的文字，说完停顿后自动提交
+- 本地模式：`sherpa-onnx` Silero VAD 切句 + **SenseVoice-Small int8** 离线识别（中英日韩粤），模型首次使用时自动从 HF 镜像下载到 `%LOCALAPPDATA%\Reskydive\models\sensevoice`；也可复用 MiniSkydive 已下载的模型
+- 远端模式：兼容任意 OpenAI 风格 `/audio/transcriptions` 接口（默认 SiliconFlow `FunAudioLLM/SenseVoiceSmall`），填写接口与 Key 即可
+- 语音识别失败、没有麦克风或未下载模型时，仍可完全用键盘打字使用；设置里会显示模型加载 / 下载进度
+
+### 电脑操作
+- 多显示器、DPI 感知的高质量截屏，发送给模型前缩放压缩，保护带宽
+- 虚拟光标：缓动移动、点击、双击、右键、拖动（框选文字等）、滚轮、直接点击坐标或 UI 元素
+- 输入：剪贴板粘贴保留中文 / Emoji（带 Unicode 兜底），支持常见快捷键（`hotkey`）
+- 打开应用、网址、文件、文件夹；聚焦窗口（`focus`）
+- 叠加层动作：`overlay pen / marker / circle / rect / arrow / label / underline / erase / clear`，几秒后自动淡出；`say` 显示底部字幕
+- 主动监控（需在设置中开启）：无人发话时每隔几秒观察一次屏幕，只有值得提醒时才说话
+- 结束前自检：模型在宣布完成前反思验证目标是否真的达成，必要时继续操作
+
+### 记忆与历史
+- 每次任务自动生成标题；完整保存用户 / 助手消息、每一步动作与截图，可在历史面板回看或清空
+- 截图自动清理：总量超过 **1 GB** 或超过 **7 天** 自动删除最旧的
+- 自动记忆：模型在任务完成后提取值得长期记住的事实、偏好、经验，可在设置中查看、逐条删除或全部清空
+
+### 设置与导入
+- 你的 AI：OpenAI 兼容接口地址（支持 OpenCode Go 网关）、模型名、API Key（Electron `safeStorage` 加密保存，界面只显示「已保存」）、超时、测试连接
+- 语音 / 主动监控 / 思考 / 外观 / 快捷键 / 记忆 / 历史 / 更多，均为浮条内滑出的中文面板
+- 本机导入：自动识别 MiniSkydive 的 `settings.json` / `.env.local` 中的 API Key 与配置；也可以在首次打开的设置页点「从本机导入」或直接粘贴 Key
+- 更多：打开数据目录、GitHub 仓库链接、查看版本与退出
+
+### 安全与隐私
+- 本地服务只监听 `127.0.0.1` 随机端口，WebSocket 需要每次启动随机 token（`/health` 无需），带父进程看门狗
+- 危险动作（发送、删除、支付、提交等）由模型按提示词规则先调用 `ask` 弹出确认卡片，语音与键盘无法替代点击；`Esc` 等同拒绝
+- 连续 5 次操作失败自动暂停；单任务最多 50 步；闲置 10 分钟自动锁定浮条，点击浮条或按麦克风解锁
+- 页面 CSP 严格限制外链，渲染层关闭 Node.js，所有能力经 preload 白名单 IPC
+- 截屏中的浮条与叠加层不进入给模型的画面（`WDA_EXCLUDEFROMCAPTURE`），避免模型看到自己画的标注
 
 ## 环境要求
 
-- Windows 10 / 11 x64
-- Node.js 22+ 与 pnpm 10+（实测 Node 26 / pnpm 12）
-- Python 3.12 与 uv（仅搭建本地服务环境时需要）
+- Windows 10 / 11 x64（Windows 10 需要 WebView2 的系统自带版本即可；麦克风需要系统授权）
+- 免安装使用：直接下载 zip / 安装包即可（内置 Python 大脑与 Silero VAD）
+- 源码开发：Node.js 22+、pnpm 10+（实测 Node 26 / pnpm 12）、Python 3.12 + uv
 
-## 快速开始
+## 下载与安装
+
+- GitHub Releases（Windows x64 安装版 `Reskydive-Setup-0.2.0-x64.exe` 与免安装 `Reskydive-0.2.0-win-x64.zip`）：<https://github.com/dwdpwp/reskydive/releases>
+- 源码：`git clone https://github.com/dwdpwp/reskydive.git`
+
+首次使用：安装 / 解压后双击 `Reskydive.exe`，浮条出现在屏幕顶部；点齿轮 →「你的 AI」填入接口地址、模型名、API Key（或点「从本机导入」），保存后按 `Alt + Space` 呼出浮条，点麦克风说话，或直接打字。
+
+> **Windows 低完整性目录提示**：如果项目 / 解压目录被系统标记为低完整性级别（例如来自沙箱终端的产物），Windows 会以低完整性运行该目录下的 exe，Electron 无法写入 `%APPDATA%` 而无法启动。请把 zip 或安装包放到普通目录（下载、桌面）解压运行；`pnpm run dev/start/smoke` 脚本会自动检测并把 Electron 运行时复制到 `%LOCALAPPDATA%\reskydive-electron\<版本>\`。另外，打包后的 exe 请从资源管理器双击或快捷方式启动——在受限自动化终端里直接 spawn 可能在启动阶段触发 `0x80000003`，这与应用本身无关。
+
+## 快速开始（源码）
 
 ```bash
 pnpm install
@@ -52,7 +99,7 @@ pnpm run backend:setup
 pnpm run dev
 ```
 
-`pnpm run dev` 会启动 Vite 开发服务器与 Electron 窗口，并自动启动本地 Python 服务。
+`pnpm run dev` 启动 Vite 开发服务器、Electron 浮条与本地 Python 大脑。
 
 ### 常用命令
 
@@ -61,49 +108,94 @@ pnpm run dev
 | `pnpm run dev` | 开发模式（Vite + Electron + 本地服务） |
 | `pnpm run build` | 构建渲染层与 Electron 主进程 |
 | `pnpm run start` | 构建后启动应用 |
-| `pnpm run smoke` | 自动冒烟：首页 / 设置 × 深色 / 浅色，校验服务连接、子进程清理并输出截图到 `docs/screenshots/` |
-| `pnpm run backend:setup` | 使用 uv 创建 `backend/.venv` 并安装依赖 |
-| `pnpm run backend:bundle` | 使用 PyInstaller 打包本地服务，产物 `backend/dist/reskydive-brain.exe` |
-| `pnpm run dist:dir` / `pnpm run dist:zip` | 使用 electron-builder 输出目录版 / zip 到 `release/`（v0.1.0 预览包约 154 MB） |
+| `pnpm run typecheck` | TypeScript 全量类型检查 |
+| `pnpm run smoke` | 自动冒烟：浮条 / 设置 × 深色 / 浅色，校验服务连接与子进程清理，输出截图 |
+| `pnpm run backend:setup` | 用 uv 创建 `backend/.venv` 并安装依赖 |
+| `pnpm run backend:bundle` | PyInstaller 打包本地大脑 → `backend/dist/reskydive-brain.exe` |
+| `pnpm run e2e` | 端到端测试（假模型脚本驱动，13 项断言：UI / 动作 / 审批 / 历史） |
+| `pnpm run e2e:real` | 真实模型端到端测试（需已配置 API Key；约 20 秒） |
+| `pnpm run dist:zip` / `dist:installer` | 免安装 zip / NSIS 安装包 → `release/` |
+| `pnpm run dist:dir` | 目录版 → `release/win-unpacked/` |
 
-### 阶段一预览包
+后端单元测试：
 
 ```bash
-pnpm run backend:bundle
-pnpm run dist:zip
+backend/.venv/Scripts/python.exe -m pytest backend/tests -q
 ```
 
-产物为 `release/Reskydive-0.1.0-win-x64.zip`（免安装，解压后双击 `Reskydive.exe` 即可运行，内置本地服务）。正式安装包、签名与体积优化在阶段四完成。
+## 发布产物
 
-### Windows 运行提示
+```bash
+pnpm run build
+pnpm run backend:bundle
+pnpm exec electron-builder --win nsis zip
+```
 
-如果项目所在的目录被系统标记为「低完整性级别」（例如在沙箱终端里创建或解压的项目），Windows 会以低完整性运行该目录内的可执行文件，Electron 因此无法写入 `%APPDATA%` 下的用户数据而启动失败。`pnpm run dev`、`pnpm run start`、`pnpm run smoke` 会自动检测这种情况，把 Electron 运行时复制到 `%LOCALAPPDATA%\reskydive-electron\<版本>\` 后再启动，普通目录下则不做任何处理。手动执行 `pnpm exec electron .`，或直接运行 `release/` 里的 exe / zip 产物时，请先把产物复制到普通目录（如桌面或下载文件夹）再运行。
+输出到 `release/`：
 
-另外，打包后的 `Reskydive.exe` 请从资源管理器双击或快捷方式启动；如果从受限的自动化终端（如某些沙箱 / CI shell）直接 spawn，Electron 可能在启动阶段以 `0x80000003` 崩溃，这不是应用本身的问题，改用 `Start-Process` 或资源管理器打开即可。
+| 文件 | 体积 | 说明 |
+| --- | --- | --- |
+| `Reskydive-Setup-0.2.0-x64.exe` | 约 181 MB | 安装版：可选安装目录，创建开始菜单 / 桌面快捷方式，带卸载器（未签名） |
+| `Reskydive-0.2.0-win-x64.zip` | 约 213 MB | 免安装版：解压即可运行 |
+| `win-unpacked/` | — | 未压缩目录版，调试用 |
+
+安装包与 zip 内置 `reskydive-brain.exe`（约 75 MB）与 `resources/models/silero_vad.onnx`；SenseVoice 识别模型按需下载，不随安装包分发。构建所用命令：
+
+```bash
+pnpm exec electron-builder --win nsis zip
+```
+
+> 本机项目目录位于带低完整性标签的路径时，electron-builder 生成 NSIS 安装器需要在普通目录（如 `%TEMP%`）执行一次自解压步骤；如遇 `ERR_ELECTRON_BUILDER_CANNOT_EXECUTE`，把输出目录指向普通目录即可：`pnpm exec electron-builder --win nsis -c.directories.output=C:/Users/<you>/AppData/Local/Temp/rd-out`。
+
+## 配置项
+
+配置文件存放在 `%LOCALAPPDATA%\Reskydive\config.json`（可用环境变量 `RESKYDIVE_DATA_DIR` 覆盖数据目录），也可通过设置面板修改：
+
+| 分组 | 字段 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `llm` | `baseUrl` / `model` | `https://opencode.ai/inference/go/openai/v1` / `deepseek-v4.1-flash` | 任意 OpenAI 兼容接口；OpenCode Go 网关会自动带上会话头 |
+| `llm` | `apiKey` / `timeoutS` | 空 / 120 | Key 使用 safeStorage 加密保存在数据目录 |
+| `voice` | `enabled` / `asrMode` | true / `local` | `local`（SenseVoice）或 `remote`（OpenAI 风格转写接口） |
+| `voice` | `language` / `asrEndpoint` / `asrKey` | 空（自动）/ 空 / 空 | 语音语言与远端语音配置 |
+| `brain` | `screenMaxEdge` / `jpegQuality` | 1280 / 72 | 模型看到的截图长边与压缩质量 |
+| `brain` | `maxSteps` / `reflection` | 50 / true | 单任务步数上限与结束前反思 |
+| `brain` | `proactiveWatch` / `watchIntervalS` / `inactivityLockS` | false / 6 / 600 | 主动监控与空闲停止 |
+| `appearance` | `theme` / `position` | `auto` / `top` | 深色 / 浅色 / 跟随系统；顶部 / 底部 |
+| `shortcut` | `toggle` | `Alt+Space` | 显隐浮条，可在设置中重新录制 |
+| `overlay` | `ttl` | 60000 | 叠加层消失时间（毫秒） |
+
+环境变量：`RESKYDIVE_LLM_API_KEY` / `RESKYDIVE_LLM_BASE_URL` / `RESKYDIVE_LLM_MODEL`、`RESKYDIVE_DATA_DIR`、`RESKYDIVE_DISABLE_VOICE=1`、`RESKYDIVE_SILERO_PATH`、`RESKYDIVE_SENSEVOICE_DIR`。
 
 ## 目录结构
 
 ```
-backend/            Python 本地服务（FastAPI + WebSocket：/health、/ws）
-electron/           Electron 主进程与 preload
-src/                React 渲染层（首页、任务记录、设置）
-scripts/            开发、构建、冒烟与打包脚本
+backend/            Python 本地大脑（FastAPI + WebSocket + 语音 + 动作执行 + SQLite 历史/记忆）
+  app/              server / agent / llm / audio / screen / actions / prompts / config / history
+  tests/            单元测试（pytest）
+  server_entry.py   PyInstaller 入口
+electron/           Electron 主进程（浮条窗口、叠加层窗口、托盘、全局快捷键、IPC）
+src/                React 浮条界面（Bar、设置面板、审批卡片、历史面板、样式）
+scripts/            开发、构建、冒烟、E2E、打包脚本
 assets/             应用与托盘图标
-docs/screenshots/   冒烟测试生成的界面截图
+docs/               架构文档（ARCHITECTURE.md）与界面截图
 ```
 
-## 安全与隐私
+## 开发与验证
 
-- 本地服务只监听 `127.0.0.1`，端口随机分配，并带父进程看门狗，主进程退出后自动结束
-- 渲染层不启用 Node.js，所有能力经由 preload 白名单 IPC 调用
-- 页面启用内容安全策略（CSP），仅允许 `https://` 外链交由系统浏览器打开
-- 模型 API Key 将使用 Electron `safeStorage` 加密保存（阶段三接入）
+- `pnpm run typecheck`：类型检查通过
+- `pnpm run e2e`：假 LLM 脚本驱动，端到端验证输入 → 状态机 → 动作执行 → 审批 → 回复 → 历史（含 13 项断言）
+- `pnpm run e2e:real`：真实 `deepseek-v4.1-flash` 网关端到端，实测完成「在屏幕上画一颗红色爱心」：2 步完成，叠加层输出红色爱心，回复「已在屏幕上用红色画出爱心。」
+- 驱动打包产物：`E2E_EXE="C:/path/Reskydive.exe" node scripts/e2e.mjs --mode real`（或 `--mode fake`），实际验证打包后的 `resources/brain/reskydive-brain.exe`、`silero_vad.onnx` 与 UI 全链路
+- 已实测：免安装版 `win-unpacked` 与静默安装后的 `Reskydive.exe` 均通过 fake E2E 13/13 与 real E2E 9/9（真实模型回复「已在屏幕上用红色线条画好一个爱心。」，1 次 pen 绘制）；NSIS 静默安装（`/S /D=<临时目录>`）→ 运行测试 → 静默卸载后安装目录与快捷方式均清理干净
+- 单元测试：72 项后端测试全过（解析器、执行器、审批规则、语音分句、历史清理、服务协议等）
 
-## 下载
+## 已知限制
 
-- 源码：`git clone https://github.com/dwdpwp/reskydive.git`
-- 阶段一预览 zip：本地 `release/Reskydive-0.1.0-win-x64.zip`（约 154 MB，未发布 GitHub Release）
-- 正式安装包与免安装 zip：阶段四完成后发布到 GitHub Releases（Windows x64，目标体积 150–400 MB）
+- 仅支持 Windows 10 / 11 x64；测试环境为 Windows 11 + RTX 独显，纯 CPU 机器语音识别会更慢但可用
+- 语音输入依赖本机麦克风；当前不提供语音播报（TTS），回答以文字显示
+- 模型必须是支持视觉（多模态）的 OpenAI 兼容接口；默认推荐 `deepseek-v4.1-flash`
+- 安装包未签名，首次运行可能触发 SmartScreen 提示；正式签名发布待后续版本
+- 真实麦克风录音链路（Silero VAD + SenseVoice）未纳入自动化测试，首次使用请在设置里确认模型加载与频谱跳动
 
 ## 许可证
 
