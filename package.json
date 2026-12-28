@@ -1,0 +1,39 @@
+{
+  "name": "reskydive",
+  "productName": "Reskydive",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reskydive — 本地语音与屏幕操控桌面 Agent",
+  "author": "dwdpwp",
+  "license": "MIT",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "pnpm run build:renderer && pnpm run build:electron",
+    "build:renderer": "vite build",
+    "build:electron": "node scripts/build-electron.mjs",
+    "start": "pnpm run build && node scripts/run-electron.mjs .",
+    "smoke": "pnpm run build && node scripts/smoke.mjs",
+    "backend:setup": "node scripts/setup-backend.mjs",
+    "backend:bundle": "node scripts/build-backend.mjs",
+    "dist:zip": "pnpm run build && pnpm run backend:bundle && electron-builder --win zip",
+    "dist:dir": "pnpm run build && pnpm run backend:bundle && electron-builder --win dir"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/ws": "^8.18.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "electron": "43.8.13",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

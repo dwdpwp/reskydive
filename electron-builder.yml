@@ -1,0 +1,21 @@
+appId: com.reskydive.desktop
+productName: Reskydive
+copyright: Copyright © 2026 dwdpwp
+directories:
+  output: release
+  buildResources: assets
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - assets/**/*
+  - package.json
+extraResources:
+  - from: backend/dist/reskydive-brain.exe
+    to: brain/reskydive-brain.exe
+asar: true
+npmRebuild: false
+win:
+  icon: assets/icon.ico
+  target:
+    - zip
+  artifactName: Reskydive-${version}-win-x64.${ext}
