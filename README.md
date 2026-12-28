@@ -84,7 +84,11 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 
 ## 下载与安装
 
-- GitHub Releases（Windows x64 安装版 `Reskydive-Setup-0.2.0-x64.exe` 与免安装 `Reskydive-0.2.0-win-x64.zip`）：<https://github.com/dwdpwp/reskydive/releases>
+GitHub Releases（v0.2.0，Windows x64）：
+
+- 安装版：[Reskydive-Setup-0.2.0-x64.exe](https://github.com/dwdpwp/reskydive/releases/download/v0.2.0/Reskydive-Setup-0.2.0-x64.exe)
+- 免安装版：[Reskydive-0.2.0-win-x64.zip](https://github.com/dwdpwp/reskydive/releases/download/v0.2.0/Reskydive-0.2.0-win-x64.zip)
+- 发布说明：<https://github.com/dwdpwp/reskydive/releases/tag/v0.2.0>
 - 源码：`git clone https://github.com/dwdpwp/reskydive.git`
 
 首次使用：安装 / 解压后双击 `Reskydive.exe`，浮条出现在屏幕顶部；点齿轮 →「你的 AI」填入接口地址、模型名、API Key（或点「从本机导入」），保存后按 `Alt + Space` 呼出浮条，点麦克风说话，或直接打字。
