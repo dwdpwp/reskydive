@@ -2,7 +2,7 @@
 
 Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬浮一条玻璃质感的语音条，**你说一句话，它看着屏幕、移动光标、点击、输入、画标注，把电脑上的事替你做掉**。模型、语音、记忆与历史全部在你的本机进程里运行，界面只有一条浮条，没有侧边栏和聊天窗口。
 
-当前版本：**v0.4.1**（语音优先电脑操作代理；修复 v0.4.0 的引导与设置回归，Opensky 风格界面、更顺滑的页面过渡）
+当前版本：**v0.4.2**（语音优先电脑操作代理；在 v0.4.1 基础上新增设置内“重新进入首次启动引导”入口与引导页左下角“返回”按钮，其余保持不变）
 
 ## 它是什么
 
@@ -94,10 +94,10 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 
 ## 下载与安装
 
-当前 **v0.4.1** 已在本机构建（按作者要求，最终版在评审通过后再上传 GitHub Release）：
+当前 **v0.4.2** 已在本机构建（按作者要求，最终版在评审通过后再上传 GitHub Release）：
 
-- 安装版：`release/Reskydive-Setup-0.4.1-x64.exe`
-- 免安装版：`release/Reskydive-0.4.1-win-x64.zip`
+- 安装版：`release/Reskydive-Setup-0.4.2-x64.exe`
+- 免安装版：`release/Reskydive-0.4.2-win-x64.zip`
 - 源码：`git clone https://github.com/dwdpwp/reskydive.git`
 
 更早版本（v0.3.0 / v0.2.1）仍可从 GitHub Releases 获取：
@@ -105,6 +105,12 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 - 安装版：[Reskydive-Setup-0.3.0-x64.exe](https://github.com/dwdpwp/reskydive/releases/download/v0.3.0/Reskydive-Setup-0.3.0-x64.exe) / [Reskydive-Setup-0.2.1-x64.exe](https://github.com/dwdpwp/reskydive/releases/download/v0.2.1/Reskydive-Setup-0.2.1-x64.exe)
 - 免安装版：[Reskydive-0.3.0-win-x64.zip](https://github.com/dwdpwp/reskydive/releases/download/v0.3.0/Reskydive-0.3.0-win-x64.zip) / [Reskydive-0.2.1-win-x64.zip](https://github.com/dwdpwp/reskydive/releases/download/v0.2.1/Reskydive-0.2.1-win-x64.zip)
 - 发布说明：<https://github.com/dwdpwp/reskydive/releases>
+
+**v0.4.2 更新**
+
+- 设置 → 更多 新增「重新进入首次启动引导」：随时重新打开 6 步引导（从欢迎页开始，表单预填当前配置）；引导完成后回到设置页，直接关闭引导窗口也回到设置页；首次启动或版本升级时未完成引导就关闭窗口仍会退出应用
+- 引导页左下角在第一步之后显示带文字的「返回」按钮（与右下角「继续」同样式），可返回上一步；步骤 1 不显示返回按钮
+- 本版本只包含以上两项改动，其他界面、文案与行为均未改动
 
 **v0.4.1 更新**
 
@@ -185,8 +191,8 @@ pnpm exec electron-builder --win nsis zip
 
 | 文件 | 体积 | 说明 |
 | --- | --- | --- |
-| `Reskydive-Setup-0.4.1-x64.exe` | 约 183 MB | 安装版：可选安装目录，创建开始菜单 / 桌面快捷方式，带卸载器（未签名） |
-| `Reskydive-0.4.1-win-x64.zip` | 约 215 MB | 免安装版：解压即可运行 |
+| `Reskydive-Setup-0.4.2-x64.exe` | 约 183 MB | 安装版：可选安装目录，创建开始菜单 / 桌面快捷方式，带卸载器（未签名） |
+| `Reskydive-0.4.2-win-x64.zip` | 约 215 MB | 免安装版：解压即可运行 |
 | `win-unpacked/` | — | 未压缩目录版，调试用 |
 
 安装包与 zip 内置 `reskydive-brain.exe`（约 75 MB）与 `resources/models/silero_vad.onnx`；SenseVoice 识别模型按需下载，不随安装包分发。构建所用命令：
@@ -236,7 +242,7 @@ docs/               架构文档（ARCHITECTURE.md）与界面截图
 - `pnpm run e2e`：假 LLM 脚本驱动，端到端验证真实鼠标点击聚焦输入框、真实键盘输入、设置命中与 8 个分类、AI 设置平台按钮与 Key 掩码、任务状态机 → 动作执行 → 审批 → 回复 → 历史 → 真实点击电源退出，以及独立进程的 6 步首次启动引导与升级后重放引导（29 项断言）
 - `pnpm run e2e:real`：真实 `deepseek-v4.1-flash` 网关端到端，实测完成「在屏幕上画一颗红色爱心」：2 步完成，叠加层输出红色爱心，模型回复「已按要求在屏幕上用红色标注画出一个爱心，没有点击或输入任何内容。」（16 项断言；回复措辞由模型生成，每次可能略有不同）
 - 驱动打包产物：`E2E_EXE="C:/path/Reskydive.exe" node scripts/e2e.mjs --mode real`（或 `--mode fake`），实际验证打包后的 `resources/brain/reskydive-brain.exe`、`silero_vad.onnx`、UI 全链路，以及 `RESKYDIVE_SHORTCUT_ROOT` 下自动写入的桌面 / 开始菜单快捷方式指向当前 exe
-- 已实测（v0.4.1）：开发模式 fake 29/29（含升级后重放引导断言）、real 16/16；smoke 9/9；打包目录版与静默安装版 fake 31/31（多 2 项快捷方式断言）、打包目录版 real 18/18；安装包静默安装后桌面 / 开始菜单快捷方式正确指向安装目录中的 exe，卸载后快捷方式与安装目录已清理；后端单测 69/69
+- 已实测（v0.4.2）：开发模式 fake 29/29（含升级后重放引导断言）、real 16/16；smoke 9/9；设置重进引导 / 引导返回按钮专项检查 11/11（开发模式与安装版各一遍）；打包目录版 fake 31/31、real 18/18；发布 zip 解压后 fake 31/31；安装包静默安装后 fake 31/31，桌面 / 开始菜单快捷方式正确指向安装目录中的 exe，卸载后快捷方式与安装目录已清理；后端单测 69/69
 - 单元测试：69 项后端测试全过（解析器、执行器、审批规则、语音分句、历史清理、服务协议等）
 
 ## 已知限制

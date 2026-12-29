@@ -7,7 +7,7 @@
  */
 
 export const BRAND_NAME = 'Reskydive';
-export const PRODUCT_VERSION = '0.4.1';
+export const PRODUCT_VERSION = '0.4.2';
 export const GITHUB_URL = 'https://github.com/dwdpwp/reskydive';
 
 /* ------------------------------------------------------------------ */
@@ -492,6 +492,8 @@ export interface ReskydiveApi {
   openExternal(url: string): void;
   quitApp(): void;
   completeOnboarding(patch?: ConfigPatch): void;
+  showOnboarding(): void;
+  dismissOnboarding(): void;
   overlayReady(): void;
   smokeReady(): void;
 
@@ -532,6 +534,8 @@ export const IPC = {
   openExternal: 'rd:open-external',
   quit: 'rd:quit',
   onboardingComplete: 'rd:onboarding-complete',
+  showOnboarding: 'rd:show-onboarding',
+  onboardingDismiss: 'rd:onboarding-dismiss',
   overlayReady: 'rd:overlay-ready',
   smokeReady: 'rd:smoke-ready',
   event: 'rd:event',

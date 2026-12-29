@@ -74,6 +74,8 @@ const api: ReskydiveApi = {
   openExternal: (url: string) => ipcRenderer.send(IPC.openExternal, url),
   quitApp: () => ipcRenderer.send(IPC.quit),
   completeOnboarding: (patch?: ConfigPatch) => ipcRenderer.send(IPC.onboardingComplete, patch),
+  showOnboarding: () => ipcRenderer.send(IPC.showOnboarding),
+  dismissOnboarding: () => ipcRenderer.send(IPC.onboardingDismiss),
   overlayReady: () => ipcRenderer.send(IPC.overlayReady),
   smokeReady: () => ipcRenderer.send(IPC.smokeReady),
 

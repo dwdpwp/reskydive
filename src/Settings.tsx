@@ -80,6 +80,7 @@ export interface SettingsProps {
   onClearMemory: () => void;
   onPreviewAppearance: (appearance: Appearance | null) => void;
   onOpenDataDir: () => void;
+  onShowOnboarding: () => void;
   onOpenExternal: (url: string) => void;
   onQuit: () => void;
   /** Send text from the ask bar in the settings header. */
@@ -1316,6 +1317,7 @@ function MorePage(props: SettingsProps) {
           value={<IconExternal size={14} />}
           onClick={() => props.onOpenExternal(props.githubUrl)}
         />
+        <NavRow title="重新进入首次启动引导" onClick={props.onShowOnboarding} />
         <NavRow
           title="退出 Reskydive"
           sub="退出后浮条和托盘图标都会消失。"

@@ -1094,6 +1094,7 @@ export default function Bar() {
               onClearMemory={clearMemory}
               onPreviewAppearance={(a) => setPreview(a)}
               onOpenDataDir={() => api.openDataDir()}
+              onShowOnboarding={() => api.showOnboarding()}
               onOpenExternal={(url) => api.openExternal(url)}
               onQuit={() => api.quitApp()}
               onAsk={submitAsk}

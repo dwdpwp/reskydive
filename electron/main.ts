@@ -707,6 +707,7 @@ class BrainService {
 let barWin: BrowserWindow | null = null;
 let onboardingWin: BrowserWindow | null = null;
 let onboardingLoaded = false;
+let onboardingReplay = false;
 let overlayWin: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let quitting = false;
@@ -858,7 +859,7 @@ function applyBarBounds(columnHeight: number, animate = true): void {
 }
 
 function focusOnboardingIfActive(): boolean {
-  if (onboardingWin && !onboardingWin.isDestroyed() && onboardingNeeded()) {
+  if (onboardingWin && !onboardingWin.isDestroyed() && (onboardingNeeded() || onboardingReplay)) {
     onboardingWin.show();
     onboardingWin.focus();
     return true;
@@ -1029,8 +1030,16 @@ function createBarWindow(): void {
   loadPage(barWin, '');
 }
 
-function createOnboardingWindow(): void {
+function createOnboardingWindow(replay = false): void {
   if (isSmoke && smokeView !== 'onboarding') return;
+  onboardingReplay = replay;
+  if (replay) {
+    try {
+      barWin?.hide();
+    } catch {
+      /* ignore */
+    }
+  }
   const area = screen.getPrimaryDisplay().workArea;
   const width = Math.min(640, Math.max(480, area.width - 80));
   const height = Math.min(620, Math.max(540, area.height - 80));
@@ -1070,13 +1079,17 @@ function createOnboardingWindow(): void {
   });
   onboardingWin.on('closed', () => {
     const wasDone = !onboardingNeeded();
+    const replay = onboardingReplay;
     onboardingWin = null;
     onboardingLoaded = false;
+    onboardingReplay = false;
     if (!wasDone && !quitting) {
       // Closing the first-run window before finishing quits the app, like a
       // normal desktop setup wizard (no hidden background process).
       handleCommand('quit', []);
+      return;
     }
+    if (replay && !quitting) showBar();
   });
   onboardingWin.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
@@ -1687,6 +1700,25 @@ function registerIpc(): void {
   ipcMain.on(IPC.openDataDir, (event) => {
     if (!barWin || event.sender !== barWin.webContents) return;
     handleCommand('open_data_dir', []);
+  });
+
+  ipcMain.on(IPC.showOnboarding, (event) => {
+    if (!barWin || barWin.isDestroyed() || event.sender !== barWin.webContents) return;
+    if (onboardingWin && !onboardingWin.isDestroyed()) {
+      onboardingWin.show();
+      onboardingWin.focus();
+      return;
+    }
+    createOnboardingWindow(true);
+  });
+
+  ipcMain.on(IPC.onboardingDismiss, (event) => {
+    if (!onboardingWin || onboardingWin.isDestroyed() || event.sender !== onboardingWin.webContents) return;
+    if (onboardingNeeded()) {
+      handleCommand('quit', []);
+      return;
+    }
+    onboardingWin.close();
   });
 
   ipcMain.on(IPC.onboardingComplete, (event, rawPatch: unknown) => {

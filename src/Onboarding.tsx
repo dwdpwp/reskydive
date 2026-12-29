@@ -244,7 +244,7 @@ export default function Onboarding() {
         className="rd-onb-close"
         aria-label="关闭"
         title="关闭"
-        onClick={() => api.quitApp()}
+        onClick={() => api.dismissOnboarding()}
       >
         <IconClose size={15} />
       </button>
@@ -475,8 +475,15 @@ export default function Onboarding() {
       <footer className="rd-onb-footer">
         <div className="rd-onb-foot-left">
           {step > 0 ? (
-            <button type="button" className="rd-onb-back" aria-label="返回" title="返回" onClick={back}>
-              <IconBack size={16} />
+            <button
+              type="button"
+              className="rd-onb-btn rd-onb-btn-back"
+              aria-label="返回上一步"
+              title="返回上一步"
+              onClick={back}
+            >
+              <IconBack size={15} />
+              <span>返回</span>
             </button>
           ) : null}
           <span className="rd-onb-version">Reskydive {PRODUCT_VERSION}</span>
