@@ -146,7 +146,7 @@
   height: 2px;
   border-radius: 99px;
   background: rgba(255, 255, 255, 0.16);
-  transition: background 0.35s ease, transform 0.35s ease;
+  transition: background 0.45s cubic-bezier(0.22, 1, 0.36, 1), transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .rd-onb--light .rd-onb-progress-seg {
@@ -188,7 +188,8 @@
   flex-direction: column;
   align-items: flex-start;
   text-align: left;
-  animation: rd-onb-enter-next 0.42s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: rd-onb-enter-next 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
 }
 
 .rd-onb-step--back {
@@ -196,7 +197,7 @@
 }
 
 .rd-onb-step > * {
-  animation: rd-onb-rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: rd-onb-rise 0.56s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .rd-onb-step > *:nth-child(1) { animation-delay: 0.02s; }
@@ -208,17 +209,17 @@
 .rd-onb-step > *:nth-child(7) { animation-delay: 0.26s; }
 
 @keyframes rd-onb-enter-next {
-  from { opacity: 0; transform: translateX(20px) scale(0.99); }
+  from { opacity: 0; transform: translateX(24px) scale(0.985); }
   to { opacity: 1; transform: translateX(0) scale(1); }
 }
 
 @keyframes rd-onb-enter-back {
-  from { opacity: 0; transform: translateX(-20px) scale(0.99); }
+  from { opacity: 0; transform: translateX(-24px) scale(0.985); }
   to { opacity: 1; transform: translateX(0) scale(1); }
 }
 
 @keyframes rd-onb-rise {
-  from { opacity: 0; transform: translateY(10px); }
+  from { opacity: 0; transform: translateY(14px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -311,9 +312,9 @@
 .rd-onb-providers {
   width: 100%;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
-  margin-bottom: 16px;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  margin-bottom: 14px;
 }
 
 .rd-onb-provider {
@@ -322,15 +323,15 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  padding: 0 3px;
+  padding: 0 2px;
   border-radius: 12px;
   border: 1px solid var(--onb-line);
   background: var(--onb-card);
   color: var(--onb-text);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 550;
   cursor: pointer;
-  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+  transition: background 0.2s ease, border-color 0.2s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .rd-onb-provider:hover {

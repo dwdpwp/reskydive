@@ -451,7 +451,7 @@ export default function Onboarding() {
                 <IconCheck size={30} />
               </div>
               <h1>{STEP_TITLES[5]}</h1>
-              <p className="rd-onb-lead">可以开始了。</p>
+              <p className="rd-onb-lead">Reskydive 已经准备好了。</p>
               <div className="rd-onb-summary">
                 <div>
                   <span>AI 模型</span>
@@ -466,7 +466,7 @@ export default function Onboarding() {
                   <b>Alt + 空格</b>
                 </div>
               </div>
-              <p className="rd-onb-note">之后在主浮条的设置里，随时都能改。</p>
+              <p className="rd-onb-note">之后可以在浮条右上角的齿轮里修改所有设置。</p>
             </>
           ) : null}
         </section>

@@ -175,7 +175,7 @@ html[data-theme="light"] .rd-set {
   flex: none;
   padding: 11px 14px 8px 12px;
   -webkit-app-region: drag;
-  animation: rd-set-head-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: rd-set-head-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .rd-set-round {
@@ -238,15 +238,15 @@ html[data-theme="light"] .rd-set {
 }
 
 .rd-set-pages--fwd {
-  animation: rd-set-page-fwd 0.26s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: rd-set-page-fwd 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .rd-set-pages--back {
-  animation: rd-set-page-back 0.26s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: rd-set-page-back 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .rd-set-pages--none {
-  animation: rd-set-page-fade 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: rd-set-page-fade 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .rd-set-page {
@@ -576,7 +576,7 @@ button.rd-set-row:hover .rd-set-row-chevron {
 
 .rd-provider-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 
@@ -1172,7 +1172,7 @@ button.rd-set-row:hover .rd-set-row-chevron {
 @keyframes rd-set-page-fwd {
   from {
     opacity: 0;
-    transform: translateX(18px);
+    transform: translateX(22px) scale(0.992);
   }
   to {
     opacity: 1;
@@ -1183,7 +1183,7 @@ button.rd-set-row:hover .rd-set-row-chevron {
 @keyframes rd-set-page-back {
   from {
     opacity: 0;
-    transform: translateX(-18px);
+    transform: translateX(-22px) scale(0.992);
   }
   to {
     opacity: 1;

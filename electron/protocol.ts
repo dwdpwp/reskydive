@@ -7,7 +7,7 @@
  */
 
 export const BRAND_NAME = 'Reskydive';
-export const PRODUCT_VERSION = '0.4.0';
+export const PRODUCT_VERSION = '0.4.1';
 export const GITHUB_URL = 'https://github.com/dwdpwp/reskydive';
 
 /* ------------------------------------------------------------------ */
@@ -89,7 +89,7 @@ export const DEFAULT_CONFIG: PublicConfig = {
     reflection: true,
     inactivityLockS: 600,
   },
-  appearance: { theme: 'dark', position: 'top' },
+  appearance: { theme: 'auto', position: 'top' },
   shortcut: { toggle: 'Alt+Space' },
   overlay: { ttl: 60000 },
 };

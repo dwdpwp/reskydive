@@ -129,13 +129,20 @@ interface AppSettings {
   appearance: Appearance;
   offset: { x: number; y: number };
   onboardingDone: boolean;
+  /** Version whose onboarding the user has completed; a new version shows it again. */
+  onboardingVersion: string;
 }
 
 let settings: AppSettings = {
-  appearance: { theme: 'dark', position: 'top' },
+  appearance: { theme: 'auto', position: 'top' },
   offset: { x: 0, y: 0 },
   onboardingDone: false,
+  onboardingVersion: '',
 };
+
+function onboardingNeeded(): boolean {
+  return !settings.onboardingDone || settings.onboardingVersion !== PRODUCT_VERSION;
+}
 
 function settingsFile(): string {
   return path.join(app.getPath('userData'), SETTINGS_FILE_NAME);
@@ -160,6 +167,7 @@ function loadSettings(): AppSettings {
         y: typeof offset.y === 'number' && Number.isFinite(offset.y) ? offset.y : 0,
       },
       onboardingDone: raw.onboardingDone === true,
+      onboardingVersion: typeof raw.onboardingVersion === 'string' ? raw.onboardingVersion : '',
     };
   } catch (err) {
     log('loadSettings failed:', err);
@@ -826,14 +834,15 @@ function applyBarBounds(columnHeight: number, animate = true): void {
     return;
   }
   const startedAt = Date.now();
-  const duration = 210;
+  const duration = 280;
   barAnimTimer = setInterval(() => {
     if (!barWin || barWin.isDestroyed()) {
       stopBarAnim();
       return;
     }
     const t = clamp((Date.now() - startedAt) / duration, 0, 1);
-    const eased = 1 - Math.pow(1 - t, 3);
+    // easeOutQuint: quick lift, long soft landing (matches the CSS easing)
+    const eased = 1 - Math.pow(1 - t, 5);
     const nx = Math.round(from.x + (x - from.x) * eased);
     const ny = Math.round(from.y + (y - from.y) * eased);
     const nw = Math.round(from.width + (width - from.width) * eased);
@@ -849,7 +858,7 @@ function applyBarBounds(columnHeight: number, animate = true): void {
 }
 
 function focusOnboardingIfActive(): boolean {
-  if (onboardingWin && !onboardingWin.isDestroyed() && !settings.onboardingDone) {
+  if (onboardingWin && !onboardingWin.isDestroyed() && onboardingNeeded()) {
     onboardingWin.show();
     onboardingWin.focus();
     return true;
@@ -971,7 +980,7 @@ function createBarWindow(): void {
     if (!barWin) return;
     applyBarBounds(lastReportedHeight);
     if (isSmoke) barWin.showInactive();
-    else if (settings.onboardingDone) barWin.show();
+    else if (!onboardingNeeded()) barWin.show();
   });
 
   barWin.on('close', (event) => {
@@ -1060,7 +1069,7 @@ function createOnboardingWindow(): void {
     else onboardingWin.show();
   });
   onboardingWin.on('closed', () => {
-    const wasDone = settings.onboardingDone;
+    const wasDone = !onboardingNeeded();
     onboardingWin = null;
     onboardingLoaded = false;
     if (!wasDone && !quitting) {
@@ -1618,7 +1627,7 @@ function buildBootstrap(): BootstrapInfo {
     shortcutRegistered,
     smoke: smokeInfo,
     appearance: isSmoke ? { theme: smokeTheme, position: 'top' } : { ...settings.appearance },
-    onboardingDone: isSmoke ? true : settings.onboardingDone,
+    onboardingDone: isSmoke ? true : !onboardingNeeded(),
     dataDir: brain.dataDirectory,
     githubUrl: GITHUB_URL,
     config: currentConfig,
@@ -1684,6 +1693,7 @@ function registerIpc(): void {
     if (!onboardingWin || onboardingWin.isDestroyed() || event.sender !== onboardingWin.webContents) return;
     const patch = rawPatch ? sanitizePatch(rawPatch) : null;
     settings.onboardingDone = true;
+    settings.onboardingVersion = PRODUCT_VERSION;
     saveSettings();
     if (patch) brain.send({ type: 'set_config', patch });
     const win = onboardingWin;
@@ -1873,7 +1883,7 @@ async function bootstrapApp(): Promise<void> {
   registerIpc();
   registerShortcut();
   createBarWindow();
-  if (!isSmoke && !settings.onboardingDone) createOnboardingWindow();
+  if (!isSmoke && onboardingNeeded()) createOnboardingWindow();
   if (isSmoke && smokeView === 'onboarding') createOnboardingWindow();
   createOverlayWindow();
   createTray();

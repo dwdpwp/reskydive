@@ -18,6 +18,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { resolveElectronPath } from './electron-bin.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const appVersion = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).version;
 const argv = process.argv.slice(2);
 const mode = argv.includes('--mode') ? argv[argv.indexOf('--mode') + 1] : 'fake';
 if (!['fake', 'real'].includes(mode)) {
@@ -58,13 +59,13 @@ const FAKE_SCRIPT = {
 const fakeScriptPath = path.join(outDir, 'fake-script.json');
 if (mode === 'fake') writeFileSync(fakeScriptPath, JSON.stringify(FAKE_SCRIPT, null, 2), 'utf8');
 // The main flow tests the bar, not the first-run wizard: seed userData with
-// onboardingDone so the app opens straight onto the pill.
+// the current onboarding version so the app opens straight onto the pill.
 const userDataDir = path.join(outDir, 'userData');
 mkdirSync(dataDir, { recursive: true });
 mkdirSync(userDataDir, { recursive: true });
 writeFileSync(
   path.join(userDataDir, 'settings.json'),
-  JSON.stringify({ appearance: { theme: 'dark', position: 'top' }, offset: { x: 0, y: 0 }, onboardingDone: true }, null, 2),
+  JSON.stringify({ appearance: { theme: 'dark', position: 'top' }, offset: { x: 0, y: 0 }, onboardingDone: true, onboardingVersion: appVersion }, null, 2),
   'utf8',
 );
 if (mode === 'fake') {
@@ -378,14 +379,27 @@ async function clickSelector(cdp, selector) {
 
 /* ---- first-run onboarding flow (separate process, fresh userData) ------- */
 
-async function runOnboardingFlow() {
-  const port = cdpPort + 7;
-  const onbRoot = path.join(outDir, 'onboarding');
+async function runOnboardingFlow(replay = false) {
+  const port = cdpPort + (replay ? 9 : 7);
+  const onbRoot = path.join(outDir, replay ? 'onboarding-replay' : 'onboarding');
   const onbData = path.join(onbRoot, 'data');
   const onbUser = path.join(onbRoot, 'userData');
   rmSync(onbRoot, { recursive: true, force: true });
   mkdirSync(onbData, { recursive: true });
   mkdirSync(onbUser, { recursive: true });
+  if (replay) {
+    // Simulate an install from a previous version: onboarding was completed,
+    // but for another product version, so this launch must show it again.
+    writeFileSync(
+      path.join(onbUser, 'settings.json'),
+      JSON.stringify(
+        { appearance: { theme: 'dark', position: 'top' }, offset: { x: 0, y: 0 }, onboardingDone: true, onboardingVersion: '0.0.0' },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+  }
   const electronPath = packagedExe || resolveElectronPath();
   const env = {
     ...process.env,
@@ -444,8 +458,15 @@ async function runOnboardingFlow() {
       return true;
     })()`);
     await waitFor('onboarding rendered', async () => ev("Boolean(document.querySelector('.rd-onb'))"), 20000);
-    check('onboarding window shown on first run', true, target.url);
+    check(replay ? 'onboarding shown again after upgrade' : 'onboarding window shown on first run', true, target.url);
     await waitFor('welcome step', async () => ev("Boolean(document.querySelector('.rd-onb .rd-onb-btn-primary'))"), 8000);
+    if (replay) {
+      const versionText = await ev("document.querySelector('.rd-onb-version')?.textContent || ''");
+      check('onboarding replay shows current version', versionText.includes(appVersion), `version=${versionText}`);
+      await ev("document.querySelector('.rd-onb-close')?.click()");
+      await sleep(500);
+      return;
+    }
     await clickPrimary('继续');
     await waitFor('provider step', async () => ev("document.querySelectorAll('.rd-onb-input').length === 3"), 8000);
     check(
@@ -481,7 +502,9 @@ async function runOnboardingFlow() {
     await waitFor('security step', async () => ev("document.body.innerText.includes('敏感操作先确认')"), 8000);
     await clickPrimary('继续');
     await waitFor('ready step', async () => ev("Boolean(document.querySelector('.rd-onb-ready'))"), 8000);
-    await clickPrimary('开始使用');
+    // Clicking this button closes the onboarding window; the CDP reply can be
+    // lost with the window, so completion is verified from settings.json below.
+    await Promise.race([clickPrimary('开始使用').catch(() => {}), sleep(2000)]);
     await waitFor(
       'onboarding completed and persisted',
       async () => {
@@ -965,6 +988,7 @@ async function main() {
 
     if (mode === 'fake') {
       await runOnboardingFlow();
+      await runOnboardingFlow(true);
     }
   } finally {
     try {

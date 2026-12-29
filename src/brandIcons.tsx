@@ -9,7 +9,9 @@ export type ProviderIconId =
   | 'moonshot'
   | 'qwen'
   | 'zhipu'
-  | 'opencode';
+  | 'opencode'
+  | 'openrouter'
+  | 'trustedrouter';
 
 const ICONS: Record<ProviderIconId, ReactNode> = {
   openai: (
@@ -51,6 +53,24 @@ const ICONS: Record<ProviderIconId, ReactNode> = {
     <>
       <path fill="currentColor" d="M16 6H8v12h8V6zm4 16H4V2h16v20z"></path>
     </>
+  ),
+  openrouter: (
+    <svg x="0" y="0" width="24" height="24" viewBox="0 0 401.4 293.7" preserveAspectRatio="xMidYMid meet">
+      <path
+        fill="#7624F4"
+        d="M303.9475,17.19926c42.79734,0,77.48933,34.69327,77.48933,77.48933s-34.69199,77.48933-77.48933,77.48933l76.86166,76.86244c9.76367,9.76313,2.84903,26.45667-10.95697,26.45667h-220.88335c-71.32686,0-129.14889-57.82202-129.14889-129.14889S77.64197,17.19926,148.96884,17.19926h154.97866ZM148.96884,68.85881c-42.79607,0-77.48933,34.69327-77.48933,77.48933s34.69327,77.48933,77.48933,77.48933,77.48933-34.69327,77.48933-77.48933-34.69327-77.48933-77.48933-77.48933Z"
+      />
+    </svg>
+  ),
+  trustedrouter: (
+    <svg x="0" y="0" width="24" height="24" viewBox="0 0 64 64">
+      <rect width="64" height="64" rx="15" fill="#0a0e0b"></rect>
+      <g transform="translate(4,4) scale(2.3333)" fill="none" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M1.4 7.5 H6.5 L11 12 M1.4 16.5 H4 L8.5 12 M1.4 12 H15.5" stroke="#ede8db" strokeWidth="2"></path>
+        <circle cx="15.5" cy="12" r="1.9" fill="#a9cdb9" stroke="none"></circle>
+        <path d="M17.4 12 H22.6" stroke="#a9cdb9" strokeWidth="2"></path>
+      </g>
+    </svg>
   ),
 };
 
