@@ -2,7 +2,7 @@
 
 Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬浮一条玻璃质感的语音条，**你说一句话，它看着屏幕、移动光标、点击、输入、画标注，把电脑上的事替你做掉**。模型、语音、记忆与历史全部在你的本机进程里运行，界面只有一条浮条，没有侧边栏和聊天窗口。
 
-当前版本：**v0.3.0**（语音优先电脑操作代理；首次运行带 6 步引导，设置精简为 Opensky 风格列表）
+当前版本：**v0.4.0**（语音优先电脑操作代理；Opensky 风格深蓝玻璃引导与极简设置，页面过渡更顺滑）
 
 ## 它是什么
 
@@ -40,8 +40,8 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 ## 功能特性
 
 ### 首次启动引导
-- 首次双击 `Reskydive.exe` 打开独立引导窗口（6 步）：欢迎 → 连接你的 AI 模型 → 语音 → 快捷键 → 安全说明 → 全部就绪
-- 引导页内提供 OpenAI / Google Gemini / Anthropic / DeepSeek / Kimi / 通义千问 / 智谱 GLM / OpenCode Go 的快捷入口（点击前往平台获取 API Key），填写接口地址、模型名和 API Key 后可一键「测试连接」
+- 首次双击 `Reskydive.exe` 打开 640×620 独立引导窗口（6 步）：欢迎 → 连接你的 AI 模型 → 语音 → 快捷键 → 安全保障 → 全部就绪；深蓝玻璃卡片 + 星点渐变 + 三层山脊背景，顶部步骤进度条，每步淡入上浮过渡
+- 引导页与设置页的模型入口使用各平台官方图标（OpenAI、Gemini 星芒、Claude、DeepSeek 鲸鱼、Kimi、Qwen、GLM、OpenCode），只显示模型名；点击前往对应平台获取 API Key，填写接口地址、模型名和 API Key 后可一键「测试连接」
 - 完成引导时保存 AI 与语音配置，自动打开浮条；未完成引导关闭窗口即退出应用，不会留下后台残留进程
 
 ### 悬浮语音条
@@ -50,7 +50,7 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 - 任务栏显示 Reskydive 图标与窗口；浮条上的电源按钮、关闭窗口（`Alt + F4`）都会真正退出应用；托盘左键显示 / 隐藏浮条，右键菜单可打开设置或退出
 - 首次运行会在桌面与开始菜单写入 / 修复 `Reskydive.lnk`（指向当前 exe，带图标与 AppUserModelID），旧版本残留的失效快捷方式会在启动时被自动纠正
 - 全局快捷键 `Alt + Space` 显示 / 隐藏浮条
-- 深色 / 浅色 / 跟随系统三套外观；浅色浮条带白色高光描边
+- 深色（默认）/ 浅色 / 跟随系统三套外观；浅色浮条带白色高光描边
 - 点击输入框直接打字提问；`Enter` 发送，`Shift + Enter` 换行，输入法组合输入不误触发
 - 回答在浮条内展开成可滚动的气泡面板，语音识别文字实时显示
 
@@ -74,7 +74,7 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 - 自动记忆：模型在任务完成后提取值得长期记住的事实、偏好、经验，可在设置中查看、逐条删除或全部清空
 
 ### 设置
-- 设置页是接近 Opensky 的极简列表，只有 8 个纯条目：**你的 AI、语音、思考、外观、快捷键、记忆、历史记录、更多**（不堆长说明，路径只在字段名与占位符里体现）
+- 设置页是接近 Opensky 的深蓝玻璃弹层：极简列表只有 8 个纯条目：**你的 AI、语音、思考、外观、快捷键、记忆、历史记录、更多**（无图标无副标题）；首页顶部是「问 Reskydive」输入条与品牌图标，子页顶部是圆角返回按钮与居中标题，页面切换带 240ms 上浮淡入，浮条高度变化带 210ms 缓动
 - 你的 AI：OpenAI 兼容接口（8 个常见平台快捷按钮）、模型名、API Key（Electron `safeStorage` 加密保存，界面只显示「已保存」并提供显示/隐藏切换）、超时、测试连接
 - 语音 / 思考 / 外观 / 快捷键 / 记忆 / 历史 / 更多，均为浮条内滑出的中文面板
 - 更多：打开数据目录、GitHub 仓库链接、查看版本与退出
@@ -94,17 +94,24 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 
 ## 下载与安装
 
-当前 **v0.3.0** 已在本机构建（按作者要求，最终版在评审通过后再上传 GitHub Release）：
+当前 **v0.4.0** 已在本机构建（按作者要求，最终版在评审通过后再上传 GitHub Release）：
 
-- 安装版：`release/Reskydive-Setup-0.3.0-x64.exe`
-- 免安装版：`release/Reskydive-0.3.0-win-x64.zip`
+- 安装版：`release/Reskydive-Setup-0.4.0-x64.exe`
+- 免安装版：`release/Reskydive-0.4.0-win-x64.zip`
 - 源码：`git clone https://github.com/dwdpwp/reskydive.git`
 
-上一版本（v0.2.1）仍可从 GitHub Releases 获取：
+更早版本（v0.3.0 / v0.2.1）仍可从 GitHub Releases 获取：
 
-- 安装版：[Reskydive-Setup-0.2.1-x64.exe](https://github.com/dwdpwp/reskydive/releases/download/v0.2.1/Reskydive-Setup-0.2.1-x64.exe)
-- 免安装版：[Reskydive-0.2.1-win-x64.zip](https://github.com/dwdpwp/reskydive/releases/download/v0.2.1/Reskydive-0.2.1-win-x64.zip)
-- 发布说明：<https://github.com/dwdpwp/reskydive/releases/tag/v0.2.1>
+- 安装版：[Reskydive-Setup-0.3.0-x64.exe](https://github.com/dwdpwp/reskydive/releases/download/v0.3.0/Reskydive-Setup-0.3.0-x64.exe) / [Reskydive-Setup-0.2.1-x64.exe](https://github.com/dwdpwp/reskydive/releases/download/v0.2.1/Reskydive-Setup-0.2.1-x64.exe)
+- 免安装版：[Reskydive-0.3.0-win-x64.zip](https://github.com/dwdpwp/reskydive/releases/download/v0.3.0/Reskydive-0.3.0-win-x64.zip) / [Reskydive-0.2.1-win-x64.zip](https://github.com/dwdpwp/reskydive/releases/download/v0.2.1/Reskydive-0.2.1-win-x64.zip)
+- 发布说明：<https://github.com/dwdpwp/reskydive/releases>
+
+**v0.4.0 更新**
+
+- 引导页按 Opensky 重做：夜间蓝玻璃卡片、星点 + 三层山脊背景、640×620 窗口、6 步进度条；安全页改名「安全保障」，文案去除 AI 味
+- 模型入口改为各平台官方图标（DeepSeek 鲸鱼、Gemini 星芒、Qwen、Claude、GPT、Kimi、GLM、OpenCode），只显示模型名；小字改为「支持各类密钥，以下模型可点击前往对应平台获取。」
+- 设置页按 Opensky 深蓝玻璃重做：极简 8 项纯列表、子页圆角返回与居中标题、AI 页账号卡风格（官方图标、Key 掩码、测试连接、保存）；修复提供方名称截断与 OpenAI/OpenCode 图标填充
+- 默认外观改为深色；设置切换页面 240ms 上浮淡入、浮条高度 210ms 缓动；引导窗口去系统阴影；图标全部换成蓝底白五条竖线
 
 **v0.3.0 更新**
 
@@ -170,8 +177,8 @@ pnpm exec electron-builder --win nsis zip
 
 | 文件 | 体积 | 说明 |
 | --- | --- | --- |
-| `Reskydive-Setup-0.3.0-x64.exe` | 约 183 MB | 安装版：可选安装目录，创建开始菜单 / 桌面快捷方式，带卸载器（未签名） |
-| `Reskydive-0.3.0-win-x64.zip` | 约 215 MB | 免安装版：解压即可运行 |
+| `Reskydive-Setup-0.4.0-x64.exe` | 约 183 MB | 安装版：可选安装目录，创建开始菜单 / 桌面快捷方式，带卸载器（未签名） |
+| `Reskydive-0.4.0-win-x64.zip` | 约 215 MB | 免安装版：解压即可运行 |
 | `win-unpacked/` | — | 未压缩目录版，调试用 |
 
 安装包与 zip 内置 `reskydive-brain.exe`（约 75 MB）与 `resources/models/silero_vad.onnx`；SenseVoice 识别模型按需下载，不随安装包分发。构建所用命令：
@@ -195,7 +202,7 @@ pnpm exec electron-builder --win nsis zip
 | `brain` | `screenMaxEdge` / `jpegQuality` | 1280 / 72 | 模型看到的截图长边与压缩质量 |
 | `brain` | `maxSteps` / `reflection` | 50 / true | 单任务步数上限与结束前反思 |
 | `brain` | `inactivityLockS` | 600 | 闲置自动锁定秒数 |
-| `appearance` | `theme` / `position` | `auto` / `top` | 深色 / 浅色 / 跟随系统；顶部 / 底部 |
+| `appearance` | `theme` / `position` | `dark` / `top` | 深色（默认）/ 浅色 / 跟随系统；顶部 / 底部 |
 | `shortcut` | `toggle` | `Alt+Space` | 显隐浮条，可在设置中重新录制 |
 | `overlay` | `ttl` | 60000 | 叠加层消失时间（毫秒） |
 
@@ -219,9 +226,9 @@ docs/               架构文档（ARCHITECTURE.md）与界面截图
 
 - `pnpm run typecheck`：类型检查通过
 - `pnpm run e2e`：假 LLM 脚本驱动，端到端验证真实鼠标点击聚焦输入框、真实键盘输入、设置命中与 8 个分类、AI 设置平台按钮与 Key 掩码、任务状态机 → 动作执行 → 审批 → 回复 → 历史 → 真实点击电源退出，以及独立进程的 6 步首次启动引导（27 项断言）
-- `pnpm run e2e:real`：真实 `deepseek-v4.1-flash` 网关端到端，实测完成「在屏幕上画一颗红色爱心」：2 步完成，叠加层输出红色爱心，模型回复「已用红色线条在屏幕中央画出一个爱心轮廓，未进行任何点击或输入。」（16 项断言；回复措辞由模型生成，每次可能略有不同）
+- `pnpm run e2e:real`：真实 `deepseek-v4.1-flash` 网关端到端，实测完成「在屏幕上画一颗红色爱心」：2 步完成，叠加层输出红色爱心，模型回复「已按要求在屏幕上用红色标注画出一个爱心，没有点击或输入任何内容。」（16 项断言；回复措辞由模型生成，每次可能略有不同）
 - 驱动打包产物：`E2E_EXE="C:/path/Reskydive.exe" node scripts/e2e.mjs --mode real`（或 `--mode fake`），实际验证打包后的 `resources/brain/reskydive-brain.exe`、`silero_vad.onnx`、UI 全链路，以及 `RESKYDIVE_SHORTCUT_ROOT` 下自动写入的桌面 / 开始菜单快捷方式指向当前 exe
-- 已实测（v0.3.0）：开发模式 fake 27/27、real 16/16；smoke 9/9；打包目录版与静默安装版 fake 29/29（多 2 项快捷方式断言），打包目录版 real 18/18；安装包静默安装后快捷方式正确指向安装目录中的 exe，卸载后目录干净
+- 已实测（v0.4.0）：开发模式 fake 27/27、real 16/16；smoke 9/9；打包目录版与静默安装版 fake 29/29（多 2 项快捷方式断言），打包目录版 real 18/18；安装包静默安装后桌面 / 开始菜单快捷方式正确指向安装目录中的 exe，卸载后快捷方式与安装目录已清理；后端单测 69/69
 - 单元测试：69 项后端测试全过（解析器、执行器、审批规则、语音分句、历史清理、服务协议等）
 
 ## 已知限制

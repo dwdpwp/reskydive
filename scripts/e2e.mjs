@@ -694,7 +694,7 @@ async function main() {
       );
       check('real mouse click opens settings', true, '');
       const settingsHome = await barEval(`(() => {
-        const rows = [...document.querySelectorAll('.rd-sheet .rd-row')];
+        const rows = [...document.querySelectorAll('.rd-set .rd-set-row')];
         const app = document.querySelector('.rd-app');
         return {
           count: rows.length,
@@ -711,7 +711,7 @@ async function main() {
       );
       // Open "你的 AI": provider shortcuts + mask toggle, no legacy external-import UI.
       await barEval(`(() => {
-        const row = [...document.querySelectorAll('.rd-sheet .rd-row')].find((r) => (r.textContent || '').includes('你的 AI'));
+        const row = [...document.querySelectorAll('.rd-set .rd-set-row')].find((r) => (r.textContent || '').includes('你的 AI'));
         if (row) row.click();
         return Boolean(row);
       })()`);
@@ -727,7 +727,7 @@ async function main() {
         JSON.stringify(aiPage),
       );
       await barEval(`(() => { const b = document.querySelector('button[aria-label="返回"]'); if (b) b.click(); return Boolean(b); })()`);
-      await waitFor('settings home again', async () => (await barEval("document.querySelector('.rd-sheet-title')?.textContent === '设置'")), 5000);
+      await waitFor('settings home again', async () => (await barEval("document.querySelector('.rd-set')?.getAttribute('data-page') === 'main' && Boolean(document.querySelector('.rd-set-ask-input'))")), 5000);
       await bar.screenshot(path.join(outDir, 'fake-bar-settings.png'));
       await nativeClickSelector(bar, 'button[aria-label="收起设置"]');
       await waitFor(

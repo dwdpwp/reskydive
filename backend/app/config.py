@@ -50,7 +50,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reflection": True,
         "inactivityLockS": 600,
     },
-    "appearance": {"theme": "auto", "position": "top"},
+    "appearance": {"theme": "dark", "position": "top"},
     "shortcut": {"toggle": "Alt+Space"},
     "overlay": {"ttl": 60000},
 }
@@ -237,7 +237,7 @@ class ConfigStore:
         brain["maxSteps"] = int(_clamp(int(brain["maxSteps"]), 1, 100))
         brain["inactivityLockS"] = int(_clamp(int(brain["inactivityLockS"]), 0, 86400))
         if c["appearance"].get("theme") not in ("auto", "dark", "light"):
-            c["appearance"]["theme"] = "auto"
+            c["appearance"]["theme"] = "dark"
         if c["appearance"].get("position") not in ("top", "bottom"):
             c["appearance"]["position"] = "top"
         if not _str(c["shortcut"].get("toggle", "")):

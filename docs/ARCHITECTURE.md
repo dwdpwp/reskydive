@@ -43,7 +43,7 @@ JSON 文本帧。所有时间戳 `ts` 为毫秒。
 
 连接建立后立即发 `hello`：
 ```json
-{"type":"hello","service":"reskydive-brain","version":"0.3.0","pid":123,"time":0,
+{"type":"hello","service":"reskydive-brain","version":"0.4.0","pid":123,"time":0,
  "state":"idle","config":{...},"voice":{"enabled":true,"asrReady":false,"error":null},
  "platform":"win32","shortcut":"Alt+Space"}
 ```
@@ -140,7 +140,7 @@ stroke X1 Y1 X2 Y2 X3 Y3 ...              # 应用内鼠标拖拽（无 color=�
 - 工作态：左侧小 spinner，中间显示动作中文描述（如 `正在点击…`、`正在输入…`、`正在思考…`、`正在打开应用…`、`正在截屏…`）+ 可隐藏的次级文字；右侧停止按钮。动作流式 `action` 事件可显示最近 1 条。
 - 回复：收到 assistant final transcript 后自动展开 reply sheet（宽 392，顶行含 logo + `继续追问…` 输入 + 麦克风图标，正文显示回复，带 `×` 收起或 Esc 收起）。
 - 审批：sheet 标题 `需要你确认`，正文 message（+ 可选 detail），两个按钮 `不允许`（次要灰）/ `允许`（白色主按钮），底部小字 `请点击“允许”继续。语音不能代替这个确认。`。必须鼠标点击按钮才发 `approval_response`；**不接受键盘 Enter/语音批准**。
-- 设置 sheet：行式布局（每行标题+副标题+右侧箭头/开关），点击进入子页或展开：
+- 设置 sheet（v0.4.0 Opensky 风格）：400px 深蓝玻璃弹层，主页面为 8 行纯列表（无图标无副标题：你的 AI / 语音 / 思考 / 外观 / 快捷键 / 记忆 / 历史记录 / 更多，文字 15px 为主、行高 50px、hover 填充、右侧 chevron，顶部有「问 Reskydive」输入条 + 品牌图标 + 收起按钮）；子页顶部为圆角返回按钮（drag 区域）、居中标题与收起按钮；页面切换 240ms 淡入上浮，高度随内容 210ms 缓动。AI 页使用深色账号卡：8 个官方图标平台按钮（只显示模型名）、接口地址/模型/超时/API Key（掩码显示，显隐切换）、测试连接、保存并生效。
   - `你的 AI`：Base URL、模型、API Key（password，已配置显示占位）、`测试连接`（发 test_llm，显示结果）、`保存`；平台快捷入口按钮（OpenAI / Gemini / Anthropic / DeepSeek / Kimi / 通义千问 / 智谱 GLM / OpenCode Go）点按另开浏览器并填入 Base URL 与模型默认值。
   - `语音`：开关 `连续聆听`、模式选择 `本地（SenseVoice）`/`远程`（远程时显示 endpoint/model/key）、语言 `自动/中文/英文`、当前状态（就绪/模型下载中 xx%/不可用：原因）。
   - `思考`：`结束前反思验证` 开关、`最大步数`、`截图宽度`。
@@ -148,7 +148,7 @@ stroke X1 Y1 X2 Y2 X3 Y3 ...              # 应用内鼠标拖拽（无 color=�
   - `快捷键`：显示 `Alt+Space 唤起/隐藏 · Esc 停止`。
   - `记忆`：显示最近记忆（最多 5 条）+ `清空记忆`。
   - `历史记录` → 历史列表：条目显示标题/时间/状态（✓/⚠），点击看详情（消息+动作），`返回`、`清空历史`。
-  - `更多`：`打开数据目录`、版本 `0.3.0`、GitHub 链接。
+  - `更多`：`打开数据目录`、版本 `0.4.0`、GitHub 链接。
 - 首次启动：先打开 6 步引导窗口（`#/onboarding`）；完成后打开浮条。未完成时关闭引导窗口即退出应用，不残留进程。引导页的 API Key 掩码/显示切换、测试连接与保存持久化到后端 config 与 userData settings（`onboardingDone`）。
 - 托盘、窗口标题、所有提示/错误/状态文本均为中文。
 - 主题：`data-theme="dark"`（默认）与 `light`（浅色玻璃，白/淡蓝），`auto` 跟随 `prefers-color-scheme`。后端 `appearance.theme` 改变时主进程通知 renderer。

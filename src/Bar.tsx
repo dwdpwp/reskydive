@@ -1096,6 +1096,8 @@ export default function Bar() {
               onOpenDataDir={() => api.openDataDir()}
               onOpenExternal={(url) => api.openExternal(url)}
               onQuit={() => api.quitApp()}
+              onAsk={submitAsk}
+              onToggleVoice={toggleVoice}
             />
           ) : null}
         </div>

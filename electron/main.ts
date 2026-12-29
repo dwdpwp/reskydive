@@ -132,7 +132,7 @@ interface AppSettings {
 }
 
 let settings: AppSettings = {
-  appearance: { theme: 'auto', position: 'top' },
+  appearance: { theme: 'dark', position: 'top' },
   offset: { x: 0, y: 0 },
   onboardingDone: false,
 };
@@ -708,6 +708,14 @@ let barLoaded = false;
 let barQueue: Array<{ name: string; payload: unknown }> = [];
 let lastReportedHeight = COLLAPSED_HEIGHT;
 let lastProgrammatic: { x: number; y: number } | null = null;
+let barAnimTimer: NodeJS.Timeout | null = null;
+
+function stopBarAnim(): void {
+  if (barAnimTimer) {
+    clearInterval(barAnimTimer);
+    barAnimTimer = null;
+  }
+}
 let currentConfig: PublicConfig | null = null;
 let configReceived = false;
 let configTimer: NodeJS.Timeout | null = null;
@@ -783,7 +791,7 @@ function barWindowSize(columnHeight: number): { width: number; height: number } 
   };
 }
 
-function applyBarBounds(columnHeight: number): void {
+function applyBarBounds(columnHeight: number, animate = true): void {
   if (!barWin || barWin.isDestroyed()) return;
   const { width, height } = barWindowSize(columnHeight);
   const wa = screen.getPrimaryDisplay().workArea;
@@ -804,8 +812,40 @@ function applyBarBounds(columnHeight: number): void {
     x = clamp(x, wa.x - width + 120, wa.x + wa.width - 120);
     y = clamp(y, wa.y, wa.y + wa.height - 40);
   }
-  lastProgrammatic = { x, y };
-  barWin.setBounds({ x, y, width, height });
+  stopBarAnim();
+  const target = { x, y, width, height };
+  const canAnimate = animate && !isSmoke && barWin.isVisible() && barWin.isFocused();
+  if (!canAnimate) {
+    lastProgrammatic = { x, y };
+    barWin.setBounds(target);
+    return;
+  }
+  const from = barWin.getBounds();
+  if (from.x === x && from.y === y && from.width === width && from.height === height) {
+    lastProgrammatic = { x, y };
+    return;
+  }
+  const startedAt = Date.now();
+  const duration = 210;
+  barAnimTimer = setInterval(() => {
+    if (!barWin || barWin.isDestroyed()) {
+      stopBarAnim();
+      return;
+    }
+    const t = clamp((Date.now() - startedAt) / duration, 0, 1);
+    const eased = 1 - Math.pow(1 - t, 3);
+    const nx = Math.round(from.x + (x - from.x) * eased);
+    const ny = Math.round(from.y + (y - from.y) * eased);
+    const nw = Math.round(from.width + (width - from.width) * eased);
+    const nh = Math.round(from.height + (height - from.height) * eased);
+    lastProgrammatic = { x: nx, y: ny };
+    barWin.setBounds({ x: nx, y: ny, width: nw, height: nh });
+    if (t >= 1) {
+      stopBarAnim();
+      lastProgrammatic = { x, y };
+      barWin.setBounds(target);
+    }
+  }, 16);
 }
 
 function focusOnboardingIfActive(): boolean {
@@ -821,7 +861,7 @@ function showBar(focus = true): void {
   if (focusOnboardingIfActive()) return;
   if (!barWin || barWin.isDestroyed()) return;
   if (barWin.isMinimized()) barWin.restore();
-  applyBarBounds(lastReportedHeight);
+  applyBarBounds(lastReportedHeight, false);
   barWin.show();
   if (focus) barWin.focus();
   refreshTrayMenu();
@@ -952,6 +992,7 @@ function createBarWindow(): void {
     if (!barWin || isSmoke) return;
     const [xPos, yPos] = barWin.getPosition();
     if (lastProgrammatic && lastProgrammatic.x === xPos && lastProgrammatic.y === yPos) return;
+    stopBarAnim();
     const bounds = barWin.getBounds();
     const area = screen.getPrimaryDisplay().workArea;
     const naturalX = Math.round(area.x + (area.width - bounds.width) / 2);
@@ -982,8 +1023,8 @@ function createBarWindow(): void {
 function createOnboardingWindow(): void {
   if (isSmoke && smokeView !== 'onboarding') return;
   const area = screen.getPrimaryDisplay().workArea;
-  const width = Math.min(560, Math.max(440, area.width - 80));
-  const height = Math.min(700, Math.max(540, area.height - 80));
+  const width = Math.min(640, Math.max(480, area.width - 80));
+  const height = Math.min(620, Math.max(540, area.height - 80));
   onboardingWin = new BrowserWindow({
     width,
     height,
@@ -1000,7 +1041,7 @@ function createOnboardingWindow(): void {
     fullscreenable: false,
     skipTaskbar: false,
     alwaysOnTop: false,
-    hasShadow: true,
+    hasShadow: false,
     show: false,
     roundedCorners: true,
     icon: resolveAsset('icon.png'),
