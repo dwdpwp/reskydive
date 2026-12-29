@@ -57,7 +57,7 @@ import {
 /* Environment / smoke setup                                           */
 /* ------------------------------------------------------------------ */
 
-const APP_ID = 'com.reskydive.app';
+const APP_ID = 'com.reskydive.desktop';
 const ROOT = path.resolve(__dirname, '..');
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL ?? '';
 const isSmoke = Boolean(process.env.RESKYDIVE_SMOKE_DIR);
@@ -81,6 +81,7 @@ const smokeTheme: ResolvedTheme =
 const smokeInfo: SmokeInfo | null = isSmoke ? { view: smokeView, theme: smokeTheme } : null;
 
 app.setName(BRAND_NAME);
+if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
 if (isSmoke && smokeDir) {
   app.setPath('userData', path.join(smokeDir, 'userData'));
 }
@@ -878,10 +879,10 @@ function createBarWindow(): void {
     backgroundColor: isSmoke ? '#0b1226' : '#00000000',
     resizable: false,
     movable: !isSmoke,
-    minimizable: false,
+    minimizable: true,
     maximizable: false,
     fullscreenable: false,
-    skipTaskbar: true,
+    skipTaskbar: false,
     alwaysOnTop: true,
     hasShadow: false,
     show: false,
@@ -906,9 +907,11 @@ function createBarWindow(): void {
   });
 
   barWin.on('close', (event) => {
+    // Closing the bar (X button, Alt+F4, taskbar close) is a real quit for a
+    // normal desktop app; the tray remains as an optional quick launcher.
     if (!quitting) {
       event.preventDefault();
-      barWin?.hide();
+      handleCommand('quit', []);
     }
   });
   barWin.on('closed', () => {
@@ -1506,6 +1509,9 @@ function registerIpc(): void {
       if (!barWin || barWin.isDestroyed()) return;
       try {
         barWin.webContents.send(IPC.event, 'backend', brain.snapshot());
+        if (currentConfig) {
+          barWin.webContents.send(IPC.event, 'config', { type: 'config', config: currentConfig });
+        }
       } catch {
         /* ignore */
       }
@@ -1641,11 +1647,61 @@ async function runSmoke(): Promise<void> {
 /* Bootstrap / lifecycle                                               */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Make sure the two launch points users expect exist and point at the running
+ * exe: Desktop and Start Menu. This self-heals shortcuts left by a moved or
+ * deleted installation directory (the v0.2.0 stale-shortcut report).
+ * RESKYDIVE_SHORTCUT_ROOT redirects both into a test directory;
+ * RESKYDIVE_DISABLE_SHORTCUTS=1 disables the self-heal entirely.
+ */
+function ensureAppShortcuts(): void {
+  if (process.platform !== 'win32' || !app.isPackaged || isSmoke) return;
+  if (process.env.RESKYDIVE_DISABLE_SHORTCUTS === '1') return;
+  const overrideRoot = (process.env.RESKYDIVE_SHORTCUT_ROOT ?? '').trim();
+  const dirs = overrideRoot
+    ? [path.join(overrideRoot, 'Desktop'), path.join(overrideRoot, 'StartMenu', 'Programs')]
+    : [
+        app.getPath('desktop'),
+        path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+      ];
+  const target = process.execPath;
+  const details = {
+    target,
+    cwd: path.dirname(target),
+    description: 'Reskydive 语音屏幕助手',
+    icon: target,
+    iconIndex: 0,
+    appUserModelId: APP_ID,
+  };
+  for (const dir of dirs) {
+    const link = path.join(dir, 'Reskydive.lnk');
+    try {
+      let valid = false;
+      try {
+        const existing = shell.readShortcutLink(link);
+        valid =
+          existing.target === target &&
+          existing.icon === target &&
+          existing.appUserModelId === APP_ID;
+      } catch {
+        valid = false;
+      }
+      if (valid) continue;
+      fs.mkdirSync(dir, { recursive: true });
+      const ok = shell.writeShortcutLink(link, fs.existsSync(link) ? 'replace' : 'create', details);
+      log('shortcut:', ok ? `written ${link}` : `failed ${link}`);
+    } catch (err) {
+      log('shortcut error:', link, err instanceof Error ? err.message : err);
+    }
+  }
+}
+
 async function bootstrapApp(): Promise<void> {
   settings = loadSettings();
   brain.setDataDirectory(resolveBrainDataDir());
   if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
   Menu.setApplicationMenu(null);
+  ensureAppShortcuts();
   registerIpc();
   registerShortcut();
   createBarWindow();

@@ -41,7 +41,7 @@ JSON 文本帧。所有时间戳 `ts` 为毫秒。
 
 连接建立后立即发 `hello`：
 ```json
-{"type":"hello","service":"reskydive-brain","version":"0.2.0","pid":123,"time":0,
+{"type":"hello","service":"reskydive-brain","version":"0.2.1","pid":123,"time":0,
  "state":"idle","config":{...},"voice":{"enabled":true,"asrReady":false,"error":null},
  "platform":"win32","shortcut":"Alt+Space"}
 ```
@@ -150,7 +150,7 @@ stroke X1 Y1 X2 Y2 X3 Y3 ...              # 应用内鼠标拖拽（无 color=�
   - `本机导入`：按钮 `从 MiniSkydive / Opensky 导入`（发 import_external；成功提示）。
   - `记忆`：显示最近记忆（最多 5 条）+ `清空记忆`。
   - `历史记录` → 历史列表：条目显示标题/时间/状态（✓/⚠），点击看详情（消息+动作），`返回`、`清空历史`。
-  - `更多`：`打开数据目录`、版本 `0.2.0`、GitHub 链接。
+  - `更多`：`打开数据目录`、版本 `0.2.1`、GitHub 链接。
 - 首次启动（无 key）：浮条仍显示，自动展开设置你的 AI 页；用户关闭后浮条仍可用（打字会给出缺少配置的提示 notice）。
 - 托盘、窗口标题、所有提示/错误/状态文本均为中文。
 - 主题：`data-theme="dark"`（默认）与 `light`（浅色玻璃，白/淡蓝），`auto` 跟随 `prefers-color-scheme`。后端 `appearance.theme` 改变时主进程通知 renderer。

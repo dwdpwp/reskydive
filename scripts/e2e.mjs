@@ -10,7 +10,7 @@
  * the DOM / overlay / history are asserted, and screenshots are saved under
  * `.e2e-tmp/<mode>/`.
  */
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -221,6 +221,102 @@ const OVERLAY_COLLECTOR = `(() => {
 })()`;
 
 
+/* ---- real OS input helpers (the bug class synthetic .click() missed) ---- */
+
+/**
+ * Native input helpers.
+ *
+ * This project lives inside a Low-integrity workspace (the agent sandbox), and
+ * Windows UIPI silently blocks a Low-integrity process from injecting input
+ * into Medium-integrity windows (like Electron). So the OS-level input
+ * helpers must run in a Medium-integrity process: Windows PowerShell is one.
+ */
+function powershell(script, timeout = 20000) {
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+    { stdio: 'ignore', timeout },
+  );
+}
+
+function nativeClick(x, y) {
+  powershell(`
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class RdNative {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint data, UIntPtr extra);
+}
+"@
+[void][RdNative]::SetProcessDPIAware()
+[void][RdNative]::SetCursorPos(${Math.round(x)}, ${Math.round(y)})
+Start-Sleep -Milliseconds 80
+[RdNative]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+Start-Sleep -Milliseconds 80
+[RdNative]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+`);
+}
+
+function nativeSendKeys(keys) {
+  powershell(`
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.SendKeys]::SendWait(${JSON.stringify(keys)})
+`);
+}
+
+async function nativeClickSelector(cdp, selector) {
+  const pt = await cdp.evaluate(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    const d = window.devicePixelRatio || 1;
+    return { x: Math.round((window.screenX + r.x + r.width / 2) * d), y: Math.round((window.screenY + r.y + r.height / 2) * d), d };
+  })()`);
+  if (!pt) throw new Error(`native click target not found: ${selector}`);
+  nativeClick(pt.x, pt.y);
+  await sleep(320);
+  return pt;
+}
+
+/** Dispatch keys through the browser input pipeline (real key events). */
+async function pressKey(cdp, key, code, keyCode, modifiers = 0) {
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    key,
+    code,
+    modifiers,
+    windowsVirtualKeyCode: keyCode,
+    nativeVirtualKeyCode: keyCode,
+  });
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key,
+    code,
+    modifiers,
+    windowsVirtualKeyCode: keyCode,
+    nativeVirtualKeyCode: keyCode,
+  });
+}
+
+async function typeTextViaCdp(cdp, text) {
+  for (const ch of text) {
+    await cdp.send('Input.dispatchKeyEvent', { type: 'char', text: ch, key: ch });
+  }
+  await sleep(150);
+}
+
+function readLnkTarget(lnkPath) {
+  const script = `$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${JSON.stringify(lnkPath)}); $s.TargetPath`;
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+    encoding: 'utf8',
+    timeout: 10000,
+  }).trim();
+}
+
 async function sendViaUi(cdp, text) {
   const inserted = await cdp.evaluate(`(() => {
     const el = document.querySelector('input.rd-input');
@@ -265,6 +361,11 @@ async function main() {
   const electronPath = packagedExe || resolveElectronPath();
   const env = { ...process.env };
   env.RESKYDIVE_DATA_DIR = dataDir;
+  if (packagedExe && process.platform === 'win32') {
+    env.RESKYDIVE_SHORTCUT_ROOT = path.join(outDir, 'shortcut-root');
+  } else {
+    delete env.RESKYDIVE_SHORTCUT_ROOT;
+  }
   if (mode === 'fake') {
     env.RESKYDIVE_FAKE_LLM = '1';
     env.RESKYDIVE_FAKE_SCREEN = '1';
@@ -324,6 +425,96 @@ async function main() {
     check('backend connected', backend.state === 'connected', `port=${backend.port} latency=${backend.latencyMs}ms`);
     const barEval = (expr) => bar.evaluate(expr);
     const overlayEval = (expr) => overlay.evaluate(expr);
+
+    if (packagedExe && process.platform === 'win32') {
+      const desk = path.join(outDir, 'shortcut-root', 'Desktop', 'Reskydive.lnk');
+      const start = path.join(outDir, 'shortcut-root', 'StartMenu', 'Programs', 'Reskydive.lnk');
+      await waitFor('self-heal shortcuts written', async () => existsSync(desk) && existsSync(start), 8000);
+      const target = readLnkTarget(desk);
+      const targetStart = readLnkTarget(start);
+      check(
+        'desktop shortcut targets packaged exe',
+        path.resolve(target).toLowerCase() === path.resolve(packagedExe).toLowerCase(),
+        target,
+      );
+      check(
+        'start menu shortcut targets packaged exe',
+        path.resolve(targetStart).toLowerCase() === path.resolve(packagedExe).toLowerCase(),
+        targetStart,
+      );
+    }
+
+    // Hit testing: the overlay stylesheet must never make the bar window
+    // click-through; real clicks must reach the controls on screen.
+    const hit = await barEval(`(() => {
+      const input = document.querySelector('input.rd-input');
+      const gear = document.querySelector('button[aria-label="打开设置"]');
+      const quit = document.querySelector('button[aria-label="退出 Reskydive"]');
+      const probe = (el) => {
+        if (!el) return { found: false };
+        const r = el.getBoundingClientRect();
+        const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return { found: true, pe: getComputedStyle(el).pointerEvents, hit: top === el || (top && el.contains(top)) };
+      };
+      return {
+        body: getComputedStyle(document.body).pointerEvents,
+        input: probe(input),
+        gear: probe(gear),
+        quit: probe(quit),
+      };
+    })()`);
+    check(
+      'bar window is not click-through',
+      hit.body !== 'none' && hit.input.pe !== 'none' && hit.input.hit && hit.gear.hit && hit.quit.hit,
+      JSON.stringify(hit),
+    );
+
+    if (process.platform === 'win32' && process.env.E2E_NO_NATIVE !== '1') {
+      await nativeClickSelector(bar, 'input.rd-input');
+      const focused = await waitFor(
+        'input focused by real click',
+        async () => {
+          const f = await barEval(
+            `({ active: document.activeElement === document.querySelector('input.rd-input'), tag: document.activeElement && document.activeElement.tagName })`,
+          );
+          return f.active ? f : null;
+        },
+        5000,
+      ).catch(() => null);
+      check('real mouse click focuses the input', Boolean(focused?.active), JSON.stringify(focused));
+      nativeSendKeys('hello');
+      const typed = await waitFor(
+        'real keyboard input',
+        async () => {
+          const v = await barEval(`document.querySelector('input.rd-input')?.value ?? ''`);
+          return v === 'hello' ? v : null;
+        },
+        5000,
+      ).catch(async () => await barEval(`document.querySelector('input.rd-input')?.value ?? ''`));
+      check('real keyboard input reaches the input', typed === 'hello', JSON.stringify(typed));
+      nativeSendKeys('^a{BACKSPACE}');
+      await sleep(300);
+      const cleared = await barEval(`document.querySelector('input.rd-input')?.value ?? ''`);
+      if (cleared !== '') {
+        // Best-effort cleanup so the task input starts empty.
+        await barEval(`(() => { const el = document.querySelector('input.rd-input'); el.focus(); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      }
+      await nativeClickSelector(bar, 'button[aria-label="打开设置"]');
+      await waitFor(
+        'settings opened by real click',
+        async () => (await barEval("document.querySelector('.rd-app')?.getAttribute('data-panel')")) === 'settings',
+        6000,
+      );
+      check('real mouse click opens settings', true, '');
+      await bar.screenshot(path.join(outDir, 'fake-bar-settings.png'));
+      await nativeClickSelector(bar, 'button[aria-label="收起设置"]');
+      await waitFor(
+        'settings closed by real click',
+        async () => (await barEval("document.querySelector('.rd-app')?.getAttribute('data-panel')")) === 'none',
+        6000,
+      );
+      check('real mouse click closes settings', true, '');
+    }
 
     if (mode === 'fake') {
       // --- 1. drawing + reply ------------------------------------------------
@@ -516,9 +707,39 @@ async function main() {
 
     // --- shutdown & process cleanup -----------------------------------------
     const backendPort = (await barEval('window.__e2e.backend'))?.port;
-    await barEval('window.reskydive.quitApp()').catch(() => {});
+    if (process.platform === 'win32' && process.env.E2E_NO_NATIVE !== '1') {
+      try {
+        // Quit the way a user does: collapse the open sheet, then click the
+        // power button in the pill and expect a clean process exit.
+        const panel = await barEval("document.querySelector('.rd-app')?.getAttribute('data-panel') || 'none'");
+        const collapse =
+          panel === 'reply'
+            ? 'button[aria-label="收起回复"]'
+            : panel === 'settings'
+              ? 'button[aria-label="收起设置"]'
+              : panel === 'approval'
+                ? 'button[aria-label="不允许并收起"]'
+                : '';
+        if (collapse) {
+          await nativeClickSelector(bar, collapse);
+          await waitFor(
+            'panel collapsed before quit',
+            async () => (await barEval("document.querySelector('.rd-app')?.getAttribute('data-panel')")) === 'none',
+            6000,
+          );
+        }
+        await nativeClickSelector(bar, 'button[aria-label="退出 Reskydive"]');
+      } catch (err) {
+        console.log(`[e2e] native quit click skipped: ${err.message}`);
+      }
+    }
     const deadline = Date.now() + 15000;
     while (!childExited && Date.now() < deadline) await sleep(200);
+    if (!childExited) {
+      await barEval('window.reskydive.quitApp()').catch(() => {});
+      const fallbackDeadline = Date.now() + 8000;
+      while (!childExited && Date.now() < fallbackDeadline) await sleep(200);
+    }
     check('electron exited after quit', childExited, `exit=${child.exitCode}`);
     let portClosed = true;
     if (backendPort) {

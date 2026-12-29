@@ -2,7 +2,7 @@
 
 Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬浮一条玻璃质感的语音条，**你说一句话，它看着屏幕、移动光标、点击、输入、画标注，把电脑上的事替你做掉**。模型、语音、记忆与历史全部在你的本机进程里运行，界面只有一条浮条，没有侧边栏和聊天窗口。
 
-当前版本：**v0.2.0**（语音优先电脑操作代理）
+当前版本：**v0.2.1**（语音优先电脑操作代理）
 
 ## 它是什么
 
@@ -11,6 +11,7 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 - **画在屏幕上**：模型可以调用叠加层，用红笔 / 荧光笔在屏幕上画图、圈重点、写标注，文字提示条同步显示在屏幕底部。
 - **说人话，也记得住**：回答直接显示在浮条上；任务结束自动总结可长期保留的记忆，系统设置与文件调整可跨任务复用。
 - **安全可控**：模型在发送消息、提交表单、删除、支付等「对外或不可逆」动作前会先弹出确认卡片，只有点击按钮才算同意；随时可按 Esc 或点红色停止按钮中断。
+- **像一个正常的桌面应用**：任务栏显示 Reskydive 图标和窗口；浮条上的电源按钮、关闭窗口或 `Alt + F4` 都会真正退出；首次运行会自动创建 / 修复桌面与开始菜单快捷方式，指向当前运行的 exe。
 
 ## 界面预览
 
@@ -38,7 +39,10 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 
 ### 悬浮语音条
 - 顶部居中的胶囊玻璃浮条，无边框、置顶、可拖动到任意位置（位置自动记忆），可在设置里切换顶部 / 底部
-- 全局快捷键 `Alt + Space` 显示 / 隐藏浮条；托盘左键同效，右键菜单可打开设置或退出
+- 应用图标为蓝底五条白色竖线，应用、任务栏、托盘、快捷方式统一使用
+- 任务栏显示 Reskydive 图标与窗口；浮条上的电源按钮、关闭窗口（`Alt + F4`）都会真正退出应用；托盘左键显示 / 隐藏浮条，右键菜单可打开设置或退出
+- 首次运行会在桌面与开始菜单写入 / 修复 `Reskydive.lnk`（指向当前 exe，带图标与 AppUserModelID），旧版本残留的失效快捷方式会在启动时被自动纠正
+- 全局快捷键 `Alt + Space` 显示 / 隐藏浮条
 - 深色 / 浅色 / 跟随系统三套外观；浅色浮条带白色高光描边
 - 点击输入框直接打字提问；`Enter` 发送，`Shift + Enter` 换行，输入法组合输入不误触发
 - 回答在浮条内展开成可滚动的气泡面板，语音识别文字实时显示
@@ -78,18 +82,28 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 
 ## 环境要求
 
-- Windows 10 / 11 x64（Windows 10 需要 WebView2 的系统自带版本即可；麦克风需要系统授权）
+- Windows 10 / 11 x64（麦克风需要系统授权）
 - 免安装使用：直接下载 zip / 安装包即可（内置 Python 大脑与 Silero VAD）
 - 源码开发：Node.js 22+、pnpm 10+（实测 Node 26 / pnpm 12）、Python 3.12 + uv
 
 ## 下载与安装
 
-GitHub Releases（v0.2.0，Windows x64）：
+GitHub Releases（v0.2.1，Windows x64）：
 
-- 安装版：[Reskydive-Setup-0.2.0-x64.exe](https://github.com/dwdpwp/reskydive/releases/download/v0.2.0/Reskydive-Setup-0.2.0-x64.exe)
-- 免安装版：[Reskydive-0.2.0-win-x64.zip](https://github.com/dwdpwp/reskydive/releases/download/v0.2.0/Reskydive-0.2.0-win-x64.zip)
-- 发布说明：<https://github.com/dwdpwp/reskydive/releases/tag/v0.2.0>
+- 安装版：[Reskydive-Setup-0.2.1-x64.exe](https://github.com/dwdpwp/reskydive/releases/download/v0.2.1/Reskydive-Setup-0.2.1-x64.exe)
+- 免安装版：[Reskydive-0.2.1-win-x64.zip](https://github.com/dwdpwp/reskydive/releases/download/v0.2.1/Reskydive-0.2.1-win-x64.zip)
+- 发布说明：<https://github.com/dwdpwp/reskydive/releases/tag/v0.2.1>
 - 源码：`git clone https://github.com/dwdpwp/reskydive.git`
+
+**v0.2.1 更新**
+
+- 全新应用图标：蓝底 + 五条白色声波竖线，应用、任务栏、托盘与快捷方式统一换新
+- 修复主界面「点不动」：叠加层样式表的作用域泄漏导致浮条窗口整体 `pointer-events: none`（输入框、麦克风、设置按钮、批准按钮全部失灵），现在各窗口样式严格隔离
+- 任务栏正常显示图标与窗口；浮条新增电源按钮，关闭窗口 / `Alt + F4` / 电源按钮都会真正退出，托盘仍可唤出浮条或退出
+- 启动时自动写入并修复桌面 / 开始菜单快捷方式，目标始终是当前运行的 exe；旧安装遗留的失效快捷方式会被纠正，不再需要手动找 `Reskydive.exe`
+- E2E 新增真实鼠标点击、真实键盘输入、设置开关、电源退出与打包版快捷方式校验，避免合成事件掩盖交互故障
+- 修复启动时本地服务尚未就绪就误弹「首次设置」页的问题：拿到本地服务配置后才判断是否缺少 API Key，已有 Key 时直接停留在浮条
+- 语音、模型、安全确认、历史与记忆等能力沿用 v0.2.0
 
 首次使用：安装 / 解压后双击 `Reskydive.exe`，浮条出现在屏幕顶部；点齿轮 →「你的 AI」填入接口地址、模型名、API Key（或点「从本机导入」），保存后按 `Alt + Space` 呼出浮条，点麦克风说话，或直接打字。
 
@@ -116,8 +130,8 @@ pnpm run dev
 | `pnpm run smoke` | 自动冒烟：浮条 / 设置 × 深色 / 浅色，校验服务连接与子进程清理，输出截图 |
 | `pnpm run backend:setup` | 用 uv 创建 `backend/.venv` 并安装依赖 |
 | `pnpm run backend:bundle` | PyInstaller 打包本地大脑 → `backend/dist/reskydive-brain.exe` |
-| `pnpm run e2e` | 端到端测试（假模型脚本驱动，13 项断言：UI / 动作 / 审批 / 历史） |
-| `pnpm run e2e:real` | 真实模型端到端测试（需已配置 API Key；约 20 秒） |
+| `pnpm run e2e` | 端到端测试（假模型脚本驱动，18 项断言：真实鼠标 / 键盘、UI、动作、审批、历史、退出） |
+| `pnpm run e2e:real` | 真实模型端到端测试（需已配置 API Key；约 20 秒，14 项断言） |
 | `pnpm run dist:zip` / `dist:installer` | 免安装 zip / NSIS 安装包 → `release/` |
 | `pnpm run dist:dir` | 目录版 → `release/win-unpacked/` |
 
@@ -139,8 +153,8 @@ pnpm exec electron-builder --win nsis zip
 
 | 文件 | 体积 | 说明 |
 | --- | --- | --- |
-| `Reskydive-Setup-0.2.0-x64.exe` | 约 181 MB | 安装版：可选安装目录，创建开始菜单 / 桌面快捷方式，带卸载器（未签名） |
-| `Reskydive-0.2.0-win-x64.zip` | 约 213 MB | 免安装版：解压即可运行 |
+| `Reskydive-Setup-0.2.1-x64.exe` | 约 181 MB | 安装版：可选安装目录，创建开始菜单 / 桌面快捷方式，带卸载器（未签名） |
+| `Reskydive-0.2.1-win-x64.zip` | 约 213 MB | 免安装版：解压即可运行 |
 | `win-unpacked/` | — | 未压缩目录版，调试用 |
 
 安装包与 zip 内置 `reskydive-brain.exe`（约 75 MB）与 `resources/models/silero_vad.onnx`；SenseVoice 识别模型按需下载，不随安装包分发。构建所用命令：
@@ -187,10 +201,10 @@ docs/               架构文档（ARCHITECTURE.md）与界面截图
 ## 开发与验证
 
 - `pnpm run typecheck`：类型检查通过
-- `pnpm run e2e`：假 LLM 脚本驱动，端到端验证输入 → 状态机 → 动作执行 → 审批 → 回复 → 历史（含 13 项断言）
-- `pnpm run e2e:real`：真实 `deepseek-v4.1-flash` 网关端到端，实测完成「在屏幕上画一颗红色爱心」：2 步完成，叠加层输出红色爱心，回复「已在屏幕上用红色画出爱心。」
-- 驱动打包产物：`E2E_EXE="C:/path/Reskydive.exe" node scripts/e2e.mjs --mode real`（或 `--mode fake`），实际验证打包后的 `resources/brain/reskydive-brain.exe`、`silero_vad.onnx` 与 UI 全链路
-- 已实测：免安装版 `win-unpacked` 与静默安装后的 `Reskydive.exe` 均通过 fake E2E 13/13 与 real E2E 9/9（真实模型回复「已在屏幕上用红色线条画好一个爱心。」，1 次 pen 绘制）；NSIS 静默安装（`/S /D=<临时目录>`）→ 运行测试 → 静默卸载后安装目录与快捷方式均清理干净
+- `pnpm run e2e`：假 LLM 脚本驱动，端到端验证真实鼠标点击聚焦输入框、真实键盘输入、设置开合、命中测试（非点击穿透）、状态机 → 动作执行 → 审批 → 回复 → 历史 → 真实点击电源退出（18 项断言）
+- `pnpm run e2e:real`：真实 `deepseek-v4.1-flash` 网关端到端，实测完成「在屏幕上画一颗红色爱心」：2 步完成，叠加层输出红色爱心，模型回复「好的，我只在屏幕上用红色标注画一个爱心，不会点击或输入任何内容。」（14 项断言；回复措辞由模型生成，每次可能略有不同）
+- 驱动打包产物：`E2E_EXE="C:/path/Reskydive.exe" node scripts/e2e.mjs --mode real`（或 `--mode fake`），实际验证打包后的 `resources/brain/reskydive-brain.exe`、`silero_vad.onnx`、UI 全链路，以及 `RESKYDIVE_SHORTCUT_ROOT` 下自动写入的桌面 / 开始菜单快捷方式指向当前 exe
+- 已实测（v0.2.1）：开发模式 fake 18/18、real 14/14；打包产物（`win-unpacked`）fake 20/20、real 16/16（真实验证打包版点击、键盘、设置、任务与退出）
 - 单元测试：72 项后端测试全过（解析器、执行器、审批规则、语音分句、历史清理、服务协议等）
 
 ## 已知限制

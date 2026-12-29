@@ -1,7 +1,10 @@
-/* Overlay renderer: fully transparent full-screen canvas. */
-html,
-body,
-#root {
+/* Overlay renderer: fully transparent full-screen canvas.
+   Both windows load this stylesheet (Vite bundles it into one CSS file), so
+   every global rule MUST stay scoped to the overlay mode class added in
+   main.tsx; otherwise the bar window becomes click-through as well. */
+html.rd-overlay-mode,
+html.rd-overlay-mode body,
+html.rd-overlay-mode #root {
   width: 100%;
   height: 100%;
   margin: 0;
@@ -10,7 +13,7 @@ body,
   background: transparent !important;
 }
 
-body {
+html.rd-overlay-mode body {
   pointer-events: none;
   user-select: none;
   -webkit-user-select: none;

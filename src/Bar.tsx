@@ -57,6 +57,7 @@ import {
   IconGear,
   IconMic,
   IconMicOff,
+  IconPower,
   IconSend,
   IconShield,
   IconStop,
@@ -268,6 +269,7 @@ export default function Bar() {
   const [importResult, setImportResult] = useState<ImportResultEvent | null>(null);
   const [smokeView, setSmokeView] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
+  const [configKnown, setConfigKnown] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const replyScrollRef = useRef<HTMLDivElement | null>(null);
@@ -529,6 +531,7 @@ export default function Bar() {
         // The backend config can arrive slightly after bootstrap. Only open the
         // first-run setup page once we actually know no API key is configured.
         if (info.config) {
+          setConfigKnown(true);
           const basePanel = initialPanelFor(cfg);
           setPanel(basePanel);
           if (basePanel.kind === 'settings') setupShownRef.current = true;
@@ -595,6 +598,7 @@ export default function Bar() {
         api.onConfig((e) => {
           if (disposed || smokeRef.current) return;
           const cfg = normalizeConfig(e.config);
+          setConfigKnown(true);
           setConfig(cfg);
           setVoice((v) => ({ ...v, enabled: cfg.voice.enabled }));
           // If the backend reports a configured key while the auto-opened
@@ -751,7 +755,7 @@ export default function Bar() {
 
   // First run without an API key: open the AI setup page once config is known.
   useEffect(() => {
-    if (!ready || smokeView) return;
+    if (!ready || !configKnown || smokeView) return;
     if (setupShownRef.current) return;
     if (config.llm.apiKeySet === false && panelRef.current.kind === 'none' && agentRef.current.state === 'idle') {
       setupShownRef.current = true;
@@ -759,7 +763,7 @@ export default function Bar() {
     } else if (config.llm.apiKeySet !== false) {
       setupShownRef.current = true;
     }
-  }, [ready, smokeView, config.llm.apiKeySet]);
+  }, [ready, configKnown, smokeView, config.llm.apiKeySet]);
 
   // Auto-scroll the reply sheet.
   useEffect(() => {
@@ -862,6 +866,9 @@ export default function Bar() {
             </span>
           </div>
           <StopButton onClick={stop} label="停止聆听" />
+          <IconButton label="退出 Reskydive" title="退出 Reskydive" onClick={() => api.quitApp()}>
+            <IconPower size={16} />
+          </IconButton>
         </div>
       );
     }
@@ -874,6 +881,9 @@ export default function Bar() {
             <span className="rd-working-text">{workingText}</span>
           </div>
           <StopButton onClick={stop} label="停止执行" />
+          <IconButton label="退出 Reskydive" title="退出 Reskydive" onClick={() => api.quitApp()}>
+            <IconPower size={16} />
+          </IconButton>
         </div>
       );
     }
@@ -917,6 +927,9 @@ export default function Bar() {
         {microphone}
         <IconButton label="打开设置" title="设置" onClick={() => openSettings('main')}>
           <IconGear size={17} />
+        </IconButton>
+        <IconButton label="退出 Reskydive" title="退出 Reskydive" onClick={() => api.quitApp()}>
+          <IconPower size={16} />
         </IconButton>
       </div>
     );

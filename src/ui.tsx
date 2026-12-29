@@ -4,6 +4,15 @@ import type { ReactNode } from 'react';
 /* Brand mark                                                          */
 /* ------------------------------------------------------------------ */
 
+/** Brand mark: rounded blue-gradient square with five white voice bars. */
+const BARS = [
+  { x: 246, y: 409, w: 32, h: 206 },
+  { x: 371, y: 294, w: 32, h: 436 },
+  { x: 496, y: 409, w: 32, h: 206 },
+  { x: 621, y: 294, w: 32, h: 436 },
+  { x: 746, y: 409, w: 32, h: 206 },
+];
+
 export function Logo({ size = 24, active = false }: { size?: number; active?: boolean }) {
   return (
     <span
@@ -12,24 +21,17 @@ export function Logo({ size = 24, active = false }: { size?: number; active?: bo
       style={{ width: size, height: size }}
       aria-hidden="true"
     >
-      <svg viewBox="0 0 24 24" width={size * 0.66} height={size * 0.66} fill="none">
-        <path
-          d="M12 2.6 20.6 7.4v9.2L12 21.4 3.4 16.6V7.4L12 2.6Z"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinejoin="round"
-          opacity="0.55"
-        />
-        <path
-          d="M12 6.4 17 9.2v5.6L12 17.6 7 14.8V9.2L12 6.4Z"
-          fill="url(#rd-logo-grad)"
-        />
+      <svg viewBox="0 0 1024 1024" width={size} height={size} fill="none">
         <defs>
-          <linearGradient id="rd-logo-grad" x1="7" y1="6" x2="17" y2="18" gradientUnits="userSpaceOnUse">
-            <stop stopColor="#9cc4ff" />
-            <stop offset="1" stopColor="#4f7fe0" />
+          <linearGradient id="rd-logo-bg" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#55b4ee" />
+            <stop offset="1" stopColor="#2d6de0" />
           </linearGradient>
         </defs>
+        <rect x="44" y="44" width="936" height="936" rx="210" fill="url(#rd-logo-bg)" />
+        {BARS.map((b) => (
+          <rect key={b.x} x={b.x} y={b.y} width={b.w} height={b.h} rx="16" fill="#ffffff" />
+        ))}
       </svg>
     </span>
   );

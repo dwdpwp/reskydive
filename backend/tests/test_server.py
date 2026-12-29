@@ -151,7 +151,7 @@ class ServerProtocolTests(unittest.IsolatedAsyncioTestCase):
         health = r.json()
         self.assertEqual(health["status"], "ok")
         self.assertEqual(health["service"], "reskydive-brain")
-        self.assertEqual(health["version"], "0.2.0")
+        self.assertEqual(health["version"], "0.2.1")
         self.assertIsInstance(health["pid"], int)
         self.assertGreaterEqual(health["uptimeMs"], 0)
 
@@ -162,7 +162,7 @@ class ServerProtocolTests(unittest.IsolatedAsyncioTestCase):
         state = json.loads(await asyncio.wait_for(ws.recv(), 5))
         self.assertEqual(hello["type"], "hello")
         self.assertEqual(hello["service"], "reskydive-brain")
-        self.assertEqual(hello["version"], "0.2.0")
+        self.assertEqual(hello["version"], "0.2.1")
         self.assertIn("config", hello)
         self.assertIn("voice", hello)
         self.assertEqual(hello["state"], "idle")

@@ -146,6 +146,15 @@ export function IconGear({ size = 18, className, style }: IconProps) {
   );
 }
 
+export function IconPower({ size = 16, className, style }: IconProps) {
+  return (
+    <svg {...svgBase(size, className, style)}>
+      <path d="M12 3.4v8.2" />
+      <path d="M7.1 5.9a7.4 7.4 0 1 0 9.8 0" />
+    </svg>
+  );
+}
+
 export function IconClose({ size = 16, className, style }: IconProps) {
   return (
     <svg {...svgBase(size, className, style)}>
