@@ -7,7 +7,7 @@
  */
 
 export const BRAND_NAME = 'Reskydive';
-export const PRODUCT_VERSION = '0.2.1';
+export const PRODUCT_VERSION = '0.3.0';
 export const GITHUB_URL = 'https://github.com/dwdpwp/reskydive';
 
 /* ------------------------------------------------------------------ */
@@ -42,8 +42,6 @@ export interface BrainConfig {
   jpegQuality: number;
   maxSteps: number;
   reflection: boolean;
-  proactiveWatch: boolean;
-  watchIntervalS: number;
   inactivityLockS: number;
 }
 
@@ -71,8 +69,8 @@ export interface PublicConfig {
 
 export const DEFAULT_CONFIG: PublicConfig = {
   llm: {
-    baseUrl: 'https://opencode.ai/inference/go/openai/v1',
-    model: 'deepseek-v4.1-flash',
+    baseUrl: '',
+    model: '',
     apiKeySet: false,
     timeoutS: 120,
   },
@@ -89,10 +87,8 @@ export const DEFAULT_CONFIG: PublicConfig = {
     jpegQuality: 72,
     maxSteps: 50,
     reflection: true,
-    proactiveWatch: false,
-    watchIntervalS: 6,
     inactivityLockS: 600,
-  } as BrainConfig,
+  },
   appearance: { theme: 'auto', position: 'top' },
   shortcut: { toggle: 'Alt+Space' },
   overlay: { ttl: 60000 },
@@ -151,8 +147,6 @@ export function normalizeConfig(raw: unknown): PublicConfig {
       jpegQuality: num(brainRaw.jpegQuality, d.brain.jpegQuality, 20, 100),
       maxSteps: num(brainRaw.maxSteps, d.brain.maxSteps, 1, 200),
       reflection: bool(brainRaw.reflection, d.brain.reflection),
-      proactiveWatch: bool(brainRaw.proactiveWatch, d.brain.proactiveWatch),
-      watchIntervalS: num(brainRaw.watchIntervalS, d.brain.watchIntervalS, 1, 3600),
       inactivityLockS: num(brainRaw.inactivityLockS, d.brain.inactivityLockS, 0, 86400),
     },
     appearance: {
@@ -317,13 +311,6 @@ export interface ConfigEvent {
   config: PublicConfig;
 }
 
-export interface ImportResultEvent {
-  type: 'import_result';
-  ok: boolean;
-  message: string;
-  config?: PublicConfig;
-}
-
 export type HistoryStatus = 'done' | 'stopped' | 'failed';
 
 export interface HistoryItem {
@@ -424,7 +411,7 @@ export type SmokeView =
   | 'approval'
   | 'settings'
   | 'history'
-  | 'setup'
+  | 'onboarding'
   | 'idle-light';
 
 export interface SmokeInfo {
@@ -467,6 +454,7 @@ export interface BootstrapInfo {
   shortcutRegistered: boolean;
   smoke: SmokeInfo | null;
   appearance: Appearance;
+  onboardingDone: boolean;
   dataDir: string;
   githubUrl: string;
   config: PublicConfig | null;
@@ -496,7 +484,6 @@ export interface ReskydiveApi {
   getMemory(): void;
   clearMemory(): void;
   deleteMemory(id: number): void;
-  importExternal(): void;
   testLlm(payload?: TestLlmPayload): void;
   ping(): void;
   resizeBar(height: number): void;
@@ -504,6 +491,7 @@ export interface ReskydiveApi {
   openDataDir(): void;
   openExternal(url: string): void;
   quitApp(): void;
+  completeOnboarding(patch?: ConfigPatch): void;
   overlayReady(): void;
   smokeReady(): void;
 
@@ -519,7 +507,6 @@ export interface ReskydiveApi {
   onVoice(cb: (e: VoiceEvent) => void): Unsubscribe;
   onError(cb: (e: ErrorEvent) => void): Unsubscribe;
   onNotice(cb: (e: NoticeEvent) => void): Unsubscribe;
-  onImportResult(cb: (e: ImportResultEvent) => void): Unsubscribe;
   onTestResult(cb: (e: TestResultEvent) => void): Unsubscribe;
   onBackend(cb: (snapshot: BackendSnapshot) => void): Unsubscribe;
   onAppearance(cb: (appearance: Appearance) => void): Unsubscribe;
@@ -544,6 +531,7 @@ export const IPC = {
   openDataDir: 'rd:open-data-dir',
   openExternal: 'rd:open-external',
   quit: 'rd:quit',
+  onboardingComplete: 'rd:onboarding-complete',
   overlayReady: 'rd:overlay-ready',
   smokeReady: 'rd:smoke-ready',
   event: 'rd:event',
@@ -566,7 +554,7 @@ export const SMOKE_VIEWS: SmokeView[] = [
   'approval',
   'settings',
   'history',
-  'setup',
+  'onboarding',
   'idle-light',
 ];
 

@@ -33,7 +33,6 @@ import {
   type ChatMessage,
   type ConfigPatch,
   type HistoryDetailEvent,
-  type ImportResultEvent,
   type Notice,
   type Panel,
   type PublicConfig,
@@ -86,11 +85,6 @@ const SETUP_PROMPTS = [
   '帮我把桌面上的会议纪要整理成三条要点',
   '看看我现在屏幕上的这个报错是什么意思',
 ];
-
-function initialPanelFor(config: { llm: { apiKeySet: boolean } }): Panel {
-  if (!config.llm.apiKeySet) return { kind: 'settings', stack: ['ai'], setup: true };
-  return { kind: 'none' };
-}
 
 function dedupeMessages(list: ChatMessage[], incoming: TranscriptEvent): ChatMessage[] {
   const next: ChatMessage = {
@@ -266,10 +260,8 @@ export default function Bar() {
   const [history, setHistory] = useState<SettingsHistoryState>(EMPTY_HISTORY);
   const [memory, setMemory] = useState<SettingsMemoryState>(EMPTY_MEMORY);
   const [testResult, setTestResult] = useState<TestResultEvent | null>(null);
-  const [importResult, setImportResult] = useState<ImportResultEvent | null>(null);
   const [smokeView, setSmokeView] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
-  const [configKnown, setConfigKnown] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const replyScrollRef = useRef<HTMLDivElement | null>(null);
@@ -285,7 +277,6 @@ export default function Bar() {
   const backendRef = useRef<BackendSnapshot>(backend);
   const historyRef = useRef<SettingsHistoryState>(history);
   const memoryRef = useRef<SettingsMemoryState>(memory);
-  const setupShownRef = useRef(false);
   const smokeRef = useRef<string | null>(null);
   const loadedRef = useRef(false);
   const voiceRef = useRef<VoiceEvent>(voice);
@@ -395,11 +386,6 @@ export default function Bar() {
   const testLlm = useCallback((payload: TestLlmPayload) => {
     setTestResult(null);
     api.testLlm(payload);
-  }, []);
-
-  const importExternal = useCallback(() => {
-    setImportResult(null);
-    api.importExternal();
   }, []);
 
   const toggleVoice = useCallback(() => {
@@ -526,16 +512,6 @@ export default function Bar() {
         setHistory((prev) => ({ ...prev, items: demo.historyItems }));
         setMemory((prev) => ({ ...prev, items: demo.memoryItems }));
         setAgent({ state: demo.agent.state, detail: demo.agent.detail ?? '' });
-        setupShownRef.current = true;
-      } else {
-        // The backend config can arrive slightly after bootstrap. Only open the
-        // first-run setup page once we actually know no API key is configured.
-        if (info.config) {
-          setConfigKnown(true);
-          const basePanel = initialPanelFor(cfg);
-          setPanel(basePanel);
-          if (basePanel.kind === 'settings') setupShownRef.current = true;
-        }
       }
       setReady(true);
     };
@@ -598,14 +574,8 @@ export default function Bar() {
         api.onConfig((e) => {
           if (disposed || smokeRef.current) return;
           const cfg = normalizeConfig(e.config);
-          setConfigKnown(true);
           setConfig(cfg);
           setVoice((v) => ({ ...v, enabled: cfg.voice.enabled }));
-          // If the backend reports a configured key while the auto-opened
-          // first-run setup sheet is showing, close it and return to the pill.
-          setPanel((prev) =>
-            prev.kind === 'settings' && prev.setup && cfg.llm.apiKeySet ? { kind: 'none' } : prev,
-          );
         }),
         api.onHistory((e) => {
           if (disposed || smokeRef.current) return;
@@ -636,14 +606,6 @@ export default function Bar() {
         api.onNotice((e) => {
           if (disposed || smokeRef.current) return;
           pushNotice(e.level, e.message);
-        }),
-        api.onImportResult((e) => {
-          if (disposed || smokeRef.current) return;
-          setImportResult(e);
-          if (e.config) setConfig(normalizeConfig(e.config));
-          const p = panelRef.current;
-          const onImportPage = p.kind === 'settings' && p.stack[p.stack.length - 1] === 'import';
-          if (!onImportPage) pushNotice(e.ok ? 'info' : 'warn', e.message || (e.ok ? '导入完成' : '导入失败'));
         }),
         api.onTestResult((e) => {
           if (disposed || smokeRef.current) return;
@@ -720,7 +682,7 @@ export default function Bar() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /* ---------------- effects: theme, resize, setup, scroll, esc ---------------- */
+  /* ---------------- effects: theme, resize, scroll, esc ---------------- */
 
   useEffect(() => {
     const theme = smokeView === 'idle-light' ? 'light' : (preview ?? appearance).theme;
@@ -752,18 +714,6 @@ export default function Bar() {
       window.clearTimeout(timer);
     };
   }, []);
-
-  // First run without an API key: open the AI setup page once config is known.
-  useEffect(() => {
-    if (!ready || !configKnown || smokeView) return;
-    if (setupShownRef.current) return;
-    if (config.llm.apiKeySet === false && panelRef.current.kind === 'none' && agentRef.current.state === 'idle') {
-      setupShownRef.current = true;
-      setPanel({ kind: 'settings', stack: ['ai'], setup: true });
-    } else if (config.llm.apiKeySet !== false) {
-      setupShownRef.current = true;
-    }
-  }, [ready, configKnown, smokeView, config.llm.apiKeySet]);
 
   // Auto-scroll the reply sheet.
   useEffect(() => {
@@ -1106,12 +1056,10 @@ export default function Bar() {
           {panel.kind === 'settings' ? (
             <SettingsSheet
               stack={panel.stack}
-              setup={Boolean(panel.setup)}
               config={config}
               voice={voice}
               shortcut={shortcut}
               testResult={testResult}
-              importResult={importResult}
               history={history}
               memory={memory}
               appearancePreview={preview}
@@ -1135,8 +1083,6 @@ export default function Bar() {
               onSave={saveConfig}
               onTestLlm={testLlm}
               onClearTestResult={() => setTestResult(null)}
-              onImport={importExternal}
-              onClearImportResult={() => setImportResult(null)}
               onRequestHistory={requestHistory}
               onRequestHistoryDetail={requestHistoryDetail}
               onClearHistoryDetail={() =>

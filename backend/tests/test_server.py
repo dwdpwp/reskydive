@@ -306,13 +306,6 @@ class ServerProtocolTests(unittest.IsolatedAsyncioTestCase):
         mem3 = await self.recv_until(ws, lambda m: m["type"] == "memory" and m["items"] == [])
         self.assertEqual(mem3["items"], [])
 
-        # import_external with no sources configured -> ok False, never crashes
-        await self.send(ws, {"type": "import_external"})
-        imp = await self.recv_until(ws, lambda m: m["type"] == "import_result", raw_log=raw_log)
-        self.assertIn("ok", imp)
-        self.assertIn("config", imp)
-        self.assertIsInstance(imp["message"], str)
-
         # test_llm in fake mode returns success without network
         await self.send(ws, {"type": "test_llm"})
         result = await self.recv_until(ws, lambda m: m["type"] == "test_result", timeout=10, raw_log=raw_log)
@@ -336,7 +329,7 @@ class ServerProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("type", err["message"])
         self.assertNotIn("sk-ws-secret", "\n".join(raw_log))
 
-    async def test_startup_imports_external_settings(self):
+    async def test_startup_does_not_import_external_settings(self):
         settings = Path(self.srv.tmp) / "mini-settings.json"
         settings.write_text(
             json.dumps(
@@ -364,15 +357,14 @@ class ServerProtocolTests(unittest.IsolatedAsyncioTestCase):
         raw_log.append(json.dumps(hello))
         self.assertEqual(hello["type"], "hello")
         cfg = hello["config"]
-        self.assertTrue(cfg["llm"]["apiKeySet"])
-        self.assertEqual(cfg["llm"]["baseUrl"], "https://imported.invalid/v1")
-        self.assertEqual(cfg["llm"]["model"], "imported-model")
-        self.assertEqual(cfg["voice"]["asrEndpoint"], "https://asr.invalid/v1/audio/transcriptions")
+        self.assertFalse(cfg["llm"]["apiKeySet"])
+        self.assertEqual(cfg["llm"]["baseUrl"], "")
+        self.assertEqual(cfg["llm"]["model"], "")
+        self.assertEqual(cfg["voice"]["asrEndpoint"], "")
+        self.assertEqual(cfg["voice"]["asrKeySet"], False)
         self.assertNotIn("sk-imported-secret", json.dumps(hello))
-        self.assertNotIn("asr-imported-secret", json.dumps(hello))
         persisted = json.loads((Path(self.srv.tmp) / "config.json").read_text(encoding="utf-8"))
-        self.assertEqual(persisted["llm"]["apiKey"], "sk-imported-secret")
-        # config persisted with no secret leak in server log
+        self.assertEqual(persisted["llm"]["apiKey"], "")
         await asyncio.sleep(0.1)
         self.assertNotIn("sk-imported-secret", self.srv.log_tail(20000))
 

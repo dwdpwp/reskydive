@@ -84,6 +84,8 @@ app.setName(BRAND_NAME);
 if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
 if (isSmoke && smokeDir) {
   app.setPath('userData', path.join(smokeDir, 'userData'));
+} else if (process.env.RESKYDIVE_USER_DATA_DIR) {
+  app.setPath('userData', process.env.RESKYDIVE_USER_DATA_DIR);
 }
 app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1;localhost;::1');
 app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling');
@@ -126,11 +128,13 @@ function resolveAsset(name: string): string {
 interface AppSettings {
   appearance: Appearance;
   offset: { x: number; y: number };
+  onboardingDone: boolean;
 }
 
 let settings: AppSettings = {
   appearance: { theme: 'auto', position: 'top' },
   offset: { x: 0, y: 0 },
+  onboardingDone: false,
 };
 
 function settingsFile(): string {
@@ -155,6 +159,7 @@ function loadSettings(): AppSettings {
         x: typeof offset.x === 'number' && Number.isFinite(offset.x) ? offset.x : 0,
         y: typeof offset.y === 'number' && Number.isFinite(offset.y) ? offset.y : 0,
       },
+      onboardingDone: raw.onboardingDone === true,
     };
   } catch (err) {
     log('loadSettings failed:', err);
@@ -692,6 +697,8 @@ class BrainService {
 /* ------------------------------------------------------------------ */
 
 let barWin: BrowserWindow | null = null;
+let onboardingWin: BrowserWindow | null = null;
+let onboardingLoaded = false;
 let overlayWin: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let quitting = false;
@@ -801,7 +808,17 @@ function applyBarBounds(columnHeight: number): void {
   barWin.setBounds({ x, y, width, height });
 }
 
+function focusOnboardingIfActive(): boolean {
+  if (onboardingWin && !onboardingWin.isDestroyed() && !settings.onboardingDone) {
+    onboardingWin.show();
+    onboardingWin.focus();
+    return true;
+  }
+  return false;
+}
+
 function showBar(focus = true): void {
+  if (focusOnboardingIfActive()) return;
   if (!barWin || barWin.isDestroyed()) return;
   if (barWin.isMinimized()) barWin.restore();
   applyBarBounds(lastReportedHeight);
@@ -811,6 +828,7 @@ function showBar(focus = true): void {
 }
 
 function toggleBar(): void {
+  if (focusOnboardingIfActive()) return;
   if (!barWin || barWin.isDestroyed()) return;
   if (barWin.isVisible()) {
     barWin.hide();
@@ -820,7 +838,17 @@ function toggleBar(): void {
   showBar();
 }
 
+function emitToOnboarding(name: string, payload: unknown): void {
+  if (!onboardingWin || onboardingWin.isDestroyed() || !onboardingLoaded) return;
+  try {
+    onboardingWin.webContents.send(IPC.event, name, payload);
+  } catch {
+    /* ignore */
+  }
+}
+
 function emitBar(name: string, payload: unknown): void {
+  emitToOnboarding(name, payload);
   if (!barWin || barWin.isDestroyed()) return;
   if (!barLoaded) {
     barQueue.push({ name, payload });
@@ -903,7 +931,7 @@ function createBarWindow(): void {
     if (!barWin) return;
     applyBarBounds(lastReportedHeight);
     if (isSmoke) barWin.showInactive();
-    else barWin.show();
+    else if (settings.onboardingDone) barWin.show();
   });
 
   barWin.on('close', (event) => {
@@ -942,13 +970,76 @@ function createBarWindow(): void {
   barWin.webContents.on('did-finish-load', () => {
     barLoaded = true;
     flushBarQueue();
-    if (isSmoke) void runSmoke();
+    if (isSmoke && smokeView !== 'onboarding') void runSmoke();
   });
   barWin.webContents.on('did-fail-load', (_event, code, description) => {
     log('bar load failed:', code, description);
   });
 
   loadPage(barWin, '');
+}
+
+function createOnboardingWindow(): void {
+  if (isSmoke && smokeView !== 'onboarding') return;
+  const area = screen.getPrimaryDisplay().workArea;
+  const width = Math.min(560, Math.max(440, area.width - 80));
+  const height = Math.min(700, Math.max(540, area.height - 80));
+  onboardingWin = new BrowserWindow({
+    width,
+    height,
+    x: Math.round(area.x + (area.width - width) / 2),
+    y: Math.round(area.y + (area.height - height) / 2),
+    title: BRAND_NAME,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: true,
+    minimizable: true,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: false,
+    alwaysOnTop: false,
+    hasShadow: true,
+    show: false,
+    roundedCorners: true,
+    icon: resolveAsset('icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      backgroundThrottling: false,
+    },
+  });
+  onboardingWin.once('ready-to-show', () => {
+    if (!onboardingWin || onboardingWin.isDestroyed()) return;
+    if (isSmoke) onboardingWin.showInactive();
+    else onboardingWin.show();
+  });
+  onboardingWin.on('closed', () => {
+    const wasDone = settings.onboardingDone;
+    onboardingWin = null;
+    onboardingLoaded = false;
+    if (!wasDone && !quitting) {
+      // Closing the first-run window before finishing quits the app, like a
+      // normal desktop setup wizard (no hidden background process).
+      handleCommand('quit', []);
+    }
+  });
+  onboardingWin.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  onboardingWin.webContents.on('did-finish-load', () => {
+    onboardingLoaded = true;
+    if (isSmoke && smokeView === 'onboarding') void runSmoke();
+  });
+  onboardingWin.webContents.on('did-fail-load', (_event, code, description) => {
+    log('onboarding load failed:', code, description);
+  });
+  loadPage(onboardingWin, '/onboarding');
 }
 
 function createOverlayWindow(): void {
@@ -1319,11 +1410,11 @@ function sanitizePatch(input: unknown): ConfigPatch | null {
   const brainPatch = asObject(src.brain);
   if (brainPatch) {
     const out: NonNullable<ConfigPatch['brain']> = {};
-    for (const key of ['screenMaxEdge', 'jpegQuality', 'maxSteps', 'watchIntervalS', 'inactivityLockS'] as const) {
+    for (const key of ['screenMaxEdge', 'jpegQuality', 'maxSteps', 'inactivityLockS'] as const) {
       const value = brainPatch[key];
       if (typeof value === 'number' && Number.isFinite(value)) out[key] = value;
     }
-    for (const key of ['reflection', 'proactiveWatch'] as const) {
+    for (const key of ['reflection'] as const) {
       const value = brainPatch[key];
       if (typeof value === 'boolean') out[key] = value;
     }
@@ -1426,10 +1517,6 @@ function handleCommand(name: string, args: unknown[]): void {
       brain.send({ type: 'delete_memory', id });
       return;
     }
-    case 'import_external': {
-      if (!brain.send({ type: 'import_external' })) notifyOffline('本地服务尚未连接，无法导入');
-      return;
-    }
     case 'test_llm': {
       const payload = sanitizeTestPayload(args[0]);
       if (!brain.send({ type: 'test_llm', ...payload })) notifyOffline('本地服务尚未连接，无法测试连接');
@@ -1490,6 +1577,7 @@ function buildBootstrap(): BootstrapInfo {
     shortcutRegistered,
     smoke: smokeInfo,
     appearance: isSmoke ? { theme: smokeTheme, position: 'top' } : { ...settings.appearance },
+    onboardingDone: isSmoke ? true : settings.onboardingDone,
     dataDir: brain.dataDirectory,
     githubUrl: GITHUB_URL,
     config: currentConfig,
@@ -1506,22 +1594,32 @@ function registerIpc(): void {
     // the current backend snapshot so a connection that happened in between is
     // never missed (notably in smoke mode, where the window loads very early).
     setTimeout(() => {
-      if (!barWin || barWin.isDestroyed()) return;
-      try {
-        barWin.webContents.send(IPC.event, 'backend', brain.snapshot());
-        if (currentConfig) {
-          barWin.webContents.send(IPC.event, 'config', { type: 'config', config: currentConfig });
+      for (const win of [barWin, onboardingWin]) {
+        if (!win || win.isDestroyed()) continue;
+        try {
+          win.webContents.send(IPC.event, 'backend', brain.snapshot());
+          if (currentConfig) {
+            win.webContents.send(IPC.event, 'config', { type: 'config', config: currentConfig });
+          }
+        } catch {
+          /* ignore */
         }
-      } catch {
-        /* ignore */
       }
     }, 120);
     return info;
   });
 
   ipcMain.on(IPC.cmd, (event, name: unknown, ...args: unknown[]) => {
-    if (!barWin || barWin.isDestroyed() || event.sender !== barWin.webContents) return;
-    handleCommand(typeof name === 'string' ? name : '', args);
+    const command = typeof name === 'string' ? name : '';
+    const fromBar = Boolean(barWin && !barWin.isDestroyed() && event.sender === barWin.webContents);
+    const fromOnboarding = Boolean(
+      onboardingWin &&
+        !onboardingWin.isDestroyed() &&
+        event.sender === onboardingWin.webContents &&
+        ['set_config', 'test_llm', 'get_config', 'open_external', 'quit', 'ping'].includes(command),
+    );
+    if (!fromBar && !fromOnboarding) return;
+    handleCommand(command, args);
   });
 
   ipcMain.on(IPC.barResize, (event, height: unknown) => {
@@ -1541,13 +1639,36 @@ function registerIpc(): void {
     handleCommand('open_data_dir', []);
   });
 
+  ipcMain.on(IPC.onboardingComplete, (event, rawPatch: unknown) => {
+    if (!onboardingWin || onboardingWin.isDestroyed() || event.sender !== onboardingWin.webContents) return;
+    const patch = rawPatch ? sanitizePatch(rawPatch) : null;
+    settings.onboardingDone = true;
+    saveSettings();
+    if (patch) brain.send({ type: 'set_config', patch });
+    const win = onboardingWin;
+    onboardingWin = null;
+    onboardingLoaded = false;
+    try {
+      if (!win.isDestroyed()) win.close();
+    } catch {
+      /* ignore */
+    }
+    showBar();
+  });
+
   ipcMain.on(IPC.openExternal, (event, url: unknown) => {
-    if (!barWin || event.sender !== barWin.webContents) return;
+    const ok =
+      (barWin && !barWin.isDestroyed() && event.sender === barWin.webContents) ||
+      (onboardingWin && !onboardingWin.isDestroyed() && event.sender === onboardingWin.webContents);
+    if (!ok) return;
     handleCommand('open_external', [url]);
   });
 
   ipcMain.on(IPC.quit, (event) => {
-    if (!barWin || event.sender !== barWin.webContents) return;
+    const ok =
+      (barWin && !barWin.isDestroyed() && event.sender === barWin.webContents) ||
+      (onboardingWin && !onboardingWin.isDestroyed() && event.sender === onboardingWin.webContents);
+    if (!ok) return;
     handleCommand('quit', []);
   });
 
@@ -1575,7 +1696,8 @@ function registerIpc(): void {
 /* ------------------------------------------------------------------ */
 
 async function runSmoke(): Promise<void> {
-  if (!isSmoke || !barWin || smokeRunning) return;
+  const target = smokeView === 'onboarding' ? onboardingWin : barWin;
+  if (!isSmoke || !target || smokeRunning) return;
   smokeRunning = true;
   const payload: Record<string, unknown> = {
     ok: false,
@@ -1594,7 +1716,7 @@ async function runSmoke(): Promise<void> {
       Promise.race([ready, sleep(10000)]),
     ]).then((results) => results[0]);
     await sleep(800);
-    const image = await barWin.webContents.capturePage();
+    const image = await target.webContents.capturePage();
     const png = image.toPNG();
     if (!png || png.length === 0) throw new Error('截图失败（空白图像）');
     fs.mkdirSync(smokeDir, { recursive: true });
@@ -1608,7 +1730,7 @@ async function runSmoke(): Promise<void> {
     payload.shortcutRegistered = shortcutRegistered;
     payload.contentProtected = overlayContentProtected;
     payload.appearance = isSmoke ? { theme: smokeTheme, position: 'top' } : settings.appearance;
-    payload.window = barWin.getBounds();
+    payload.window = target.getBounds();
     payload.ok = true;
   } catch (err) {
     payload.error = err instanceof Error ? err.message : String(err);
@@ -1632,6 +1754,11 @@ async function runSmoke(): Promise<void> {
   }
   try {
     overlayWin?.destroy();
+  } catch {
+    /* ignore */
+  }
+  try {
+    onboardingWin?.destroy();
   } catch {
     /* ignore */
   }
@@ -1705,6 +1832,8 @@ async function bootstrapApp(): Promise<void> {
   registerIpc();
   registerShortcut();
   createBarWindow();
+  if (!isSmoke && !settings.onboardingDone) createOnboardingWindow();
+  if (isSmoke && smokeView === 'onboarding') createOnboardingWindow();
   createOverlayWindow();
   createTray();
   void brain.start();

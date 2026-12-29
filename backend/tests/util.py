@@ -92,7 +92,7 @@ def isolated_env(data_dir: str, **extra: str) -> None:
 
 
 def write_config(tmp: str, **sections: Any) -> None:
-    """Pre-seed config.json (with a dummy key so import_external is not auto-run)."""
+    """Pre-seed config.json with a dummy key and local endpoint."""
     base: dict[str, Any] = {"llm": {"apiKey": "sk-test-unit", "baseUrl": "http://127.0.0.1:9/v1", "model": "fake-model"}}
     for name, value in sections.items():
         if isinstance(value, dict) and isinstance(base.get(name), dict):

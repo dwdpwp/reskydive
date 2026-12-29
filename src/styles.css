@@ -2101,3 +2101,67 @@ html[data-theme="light"] .rd-select option {
     animation-duration: 2.4s;
   }
 }
+
+/* ---------- AI provider grid (settings) ---------- */
+
+.rd-providers {
+  margin-bottom: 14px;
+}
+
+.rd-providers-title {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--rd-muted);
+}
+
+.rd-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.rd-provider-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--rd-line);
+  border-radius: 10px;
+  background: var(--rd-surface);
+  color: var(--rd-text);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.rd-provider-btn:hover {
+  background: var(--rd-surface-hover);
+  border-color: var(--rd-line-strong);
+}
+
+.rd-provider-btn svg {
+  flex-shrink: 0;
+  color: var(--rd-muted);
+}
+
+.rd-provider-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rd-brand-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #ffffff;
+  font-family: "Segoe UI Variable", "Microsoft YaHei UI", system-ui, sans-serif;
+  font-weight: 700;
+  line-height: 1;
+}

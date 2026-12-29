@@ -7,11 +7,9 @@ export type SettingsPage =
   | 'main'
   | 'ai'
   | 'voice'
-  | 'watch'
   | 'thinking'
   | 'appearance'
   | 'shortcut'
-  | 'import'
   | 'memory'
   | 'history'
   | 'more';
@@ -20,7 +18,7 @@ export type Panel =
   | { kind: 'none' }
   | { kind: 'reply' }
   | { kind: 'approval' }
-  | { kind: 'settings'; stack: SettingsPage[]; setup?: boolean };
+  | { kind: 'settings'; stack: SettingsPage[] };
 
 export interface ChatMessage {
   id: string;
@@ -42,11 +40,9 @@ export const SETTINGS_TITLES: Record<SettingsPage, string> = {
   main: '设置',
   ai: '你的 AI',
   voice: '语音',
-  watch: '主动监控',
   thinking: '思考',
   appearance: '外观',
   shortcut: '快捷键',
-  import: '本机导入',
   memory: '记忆',
   history: '历史记录',
   more: '更多',

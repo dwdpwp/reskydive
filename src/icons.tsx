@@ -49,6 +49,16 @@ export function IconEye({ size = 18, className, style }: IconProps) {
   );
 }
 
+export function IconEyeOff({ size = 18, className, style }: IconProps) {
+  return (
+    <svg {...svgBase(size, className, style)}>
+      <path d="M3.5 3.5l17 17" />
+      <path d="M10.6 6.1A9.6 9.6 0 0 1 12 6c5 0 8.6 4 9.5 6a12.9 12.9 0 0 1-3.3 4.1M6.4 7.6A13.6 13.6 0 0 0 2.5 12c.9 2 4.5 6 9.5 6a9.7 9.7 0 0 0 4.5-1.1" />
+      <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+    </svg>
+  );
+}
+
 export function IconBulb({ size = 18, className, style }: IconProps) {
   return (
     <svg {...svgBase(size, className, style)}>

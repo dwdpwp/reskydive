@@ -41,10 +41,10 @@ const REPLY_ANSWER = [
 export function getSmokeDemo(view: SmokeView, baseConfig: PublicConfig): SmokeDemo {
   const now = Date.now();
   const config = cloneDefaultConfig();
-  config.llm.apiKeySet = view !== 'setup';
-  if (view === 'setup') {
-    config.llm.baseUrl = baseConfig.llm.baseUrl;
-    config.llm.model = baseConfig.llm.model;
+  config.llm.apiKeySet = view !== 'onboarding';
+  if (config.llm.apiKeySet) {
+    config.llm.baseUrl = baseConfig.llm.baseUrl || config.llm.baseUrl;
+    config.llm.model = baseConfig.llm.model || config.llm.model;
   }
   const voice: VoiceEvent = {
     type: 'voice',
@@ -145,11 +145,7 @@ export function getSmokeDemo(view: SmokeView, baseConfig: PublicConfig): SmokeDe
         panel: { kind: 'settings', stack: ['main', 'history'] },
         historyItems: demoHistory(now),
       };
-    case 'setup':
-      return {
-        ...base,
-        panel: { kind: 'settings', stack: ['main', 'ai'], setup: true },
-      };
+    case 'onboarding':
     case 'idle-light':
     case 'idle':
     default:
@@ -170,12 +166,12 @@ function demoHistory(now: number): HistoryItem[] {
     },
     {
       id: 'h-2',
-      title: '在设置中关闭主动监控',
+      title: '整理下载目录里的截图',
       updatedAt: now - 3 * 3600 * 1000,
       status: 'done',
       steps: 2,
-      userText: '把主动监控关掉。',
-      assistantText: '已关闭主动监控。',
+      userText: '把下载目录里的截图按应用分好类。',
+      assistantText: '已按应用分好类。',
     },
     {
       id: 'h-3',

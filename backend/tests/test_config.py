@@ -1,4 +1,4 @@
-"""Config store tests: defaults, redaction, env overrides, external import."""
+"""Config store tests: defaults, redaction, env overrides."""
 
 from __future__ import annotations
 
@@ -29,12 +29,11 @@ class ConfigTests(unittest.TestCase):
     def test_defaults_when_nothing_configured(self):
         store = self.make()
         cfg = store.get()
-        self.assertEqual(cfg["llm"]["baseUrl"], DEFAULT_LLM_BASE_URL)
-        self.assertEqual(cfg["llm"]["model"], DEFAULT_LLM_MODEL)
+        self.assertEqual(cfg["llm"]["baseUrl"], "")
+        self.assertEqual(cfg["llm"]["model"], "")
         self.assertEqual(cfg["llm"]["apiKey"], "")
         self.assertEqual(cfg["brain"]["maxSteps"], 50)
         self.assertEqual(cfg["brain"]["inactivityLockS"], 600)
-        self.assertFalse(cfg["brain"]["proactiveWatch"])
         self.assertEqual(cfg["overlay"]["ttl"], 60000)
         self.assertTrue(store.path.is_file(), "config.json should be persisted on first run")
 
@@ -58,14 +57,14 @@ class ConfigTests(unittest.TestCase):
 
     def test_update_merges_nested_and_ignores_bad_types(self):
         store = self.make()
-        changed = store.update({"brain": {"maxSteps": 7, "proactiveWatch": True},
+        changed = store.update({"brain": {"maxSteps": 7, "reflection": False},
                                 "llm": {"timeoutS": "not-a-number"}})
         self.assertIn("brain.maxSteps", changed)
-        self.assertIn("brain.proactiveWatch", changed)
+        self.assertIn("brain.reflection", changed)
         self.assertNotIn("llm.timeoutS", changed)
         cfg = store.get()
         self.assertEqual(cfg["brain"]["maxSteps"], 7)
-        self.assertTrue(cfg["brain"]["proactiveWatch"])
+        self.assertFalse(cfg["brain"]["reflection"])
         # ranges are clamped
         store.update({"brain": {"maxSteps": 9999}, "overlay": {"ttl": 1}})
         self.assertEqual(store.get()["brain"]["maxSteps"], 100)
@@ -105,7 +104,7 @@ class ConfigTests(unittest.TestCase):
         store.update({"voice": {"language": "klingon"}})
         self.assertEqual(store.get()["voice"]["language"], "")
 
-    def test_import_external_from_settings_and_env_file(self):
+    def test_external_settings_are_never_imported(self):
         settings = Path(self.tmp) / "mini-settings.json"
         settings.write_text(json.dumps({
             "url": "https://imported.test/v1",
@@ -118,41 +117,27 @@ class ConfigTests(unittest.TestCase):
         envfile.write_text("SKYDIVE_API_TOKEN=sk-imported\nSKYDIVE_ASR_KEY=asr-imported\n", encoding="utf-8")
         os.environ["RESKYDIVE_IMPORT_SETTINGS"] = str(settings)
         os.environ["RESKYDIVE_IMPORT_ENV_FILE"] = str(envfile)
-        # no config.json yet, no apiKey -> auto import on load
         store = self.make()
         cfg = store.get()
-        self.assertEqual(cfg["llm"]["apiKey"], "sk-imported")
-        self.assertEqual(cfg["llm"]["baseUrl"], "https://imported.test/v1")
-        self.assertEqual(cfg["llm"]["model"], "imported-model")
-        self.assertEqual(cfg["voice"]["asrEndpoint"], "https://asr.test/v1/audio/transcriptions")
-        self.assertEqual(cfg["voice"]["asrModel"], "asr-model")
-        self.assertEqual(cfg["voice"]["asrKey"], "asr-imported")
-        self.assertEqual(cfg["voice"]["asrMode"], "http")
-        pub_text = json.dumps(store.public())
-        self.assertNotIn("sk-imported", pub_text)
-        self.assertNotIn("asr-imported", pub_text)
-        self.assertTrue(store.public()["llm"]["apiKeySet"])
-        self.assertTrue(store.public()["voice"]["asrKeySet"])
-        # second explicit import finds nothing new to change
-        res = store.import_external()
-        self.assertIn("ok", res)
-        self.assertIn("config", res)
-        self.assertFalse(res["ok"])
-        self.assertNotIn("sk-imported", json.dumps(res))
+        self.assertEqual(cfg["llm"]["apiKey"], "")
+        self.assertEqual(cfg["llm"]["baseUrl"], "")
+        self.assertEqual(cfg["llm"]["model"], "")
+        self.assertEqual(cfg["voice"]["asrKey"], "")
+        self.assertEqual(cfg["voice"]["asrEndpoint"], "")
+        self.assertFalse(hasattr(store, "import_external"))
 
-    def test_import_does_not_override_existing_user_config(self):
-        util.write_config(self.tmp)  # already has apiKey + baseUrl + model
-        settings = Path(self.tmp) / "mini-settings.json"
-        settings.write_text(json.dumps({"url": "https://other.test/v1", "model": "other"}), encoding="utf-8")
-        envfile = Path(self.tmp) / "mini.env.local"
-        envfile.write_text("SKYDIVE_API_TOKEN=sk-other\n", encoding="utf-8")
-        os.environ["RESKYDIVE_IMPORT_SETTINGS"] = str(settings)
-        os.environ["RESKYDIVE_IMPORT_ENV_FILE"] = str(envfile)
+    def test_removed_watch_fields_are_dropped_from_old_config(self):
+        (Path(self.tmp) / "config.json").write_text(json.dumps({
+            "llm": {"apiKey": "sk-old", "baseUrl": "https://x.test/v1", "model": "m"},
+            "brain": {"maxSteps": 12, "proactiveWatch": True, "watchIntervalS": 5},
+        }), encoding="utf-8")
         store = self.make()
         cfg = store.get()
-        self.assertEqual(cfg["llm"]["apiKey"], "sk-test-unit")
-        self.assertEqual(cfg["llm"]["baseUrl"], "http://127.0.0.1:9/v1")
-        self.assertEqual(cfg["llm"]["model"], "fake-model")
+        self.assertEqual(cfg["brain"]["maxSteps"], 12)
+        self.assertNotIn("proactiveWatch", cfg["brain"])
+        self.assertNotIn("watchIntervalS", cfg["brain"])
+        changed = store.update({"brain": {"proactiveWatch": True, "watchIntervalS": 5}})
+        self.assertEqual(changed, [])
 
     def test_corrupt_config_file_falls_back_to_defaults(self):
         (Path(self.tmp) / "config.json").write_text("{not json", encoding="utf-8")

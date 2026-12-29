@@ -1,6 +1,6 @@
 /**
  * Settings sheet: a list of rows, each opening a sub-page inside the same bar
- * window. Includes the first-run "你的 AI" setup flow.
+ * window.
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import {
@@ -12,7 +12,6 @@ import {
   type ConfigPatch,
   type HistoryDetailEvent,
   type HistoryItem,
-  type ImportResultEvent,
   type MemoryItem,
   type PublicConfig,
   type SettingsPage,
@@ -30,10 +29,8 @@ import {
   IconCheck,
   IconClose,
   IconExternal,
-  IconEye,
   IconFolder,
   IconHistory,
-  IconImport,
   IconKeyboard,
   IconMore,
   IconPalette,
@@ -44,7 +41,6 @@ import {
   IconWave,
 } from './icons';
 import {
-  Banner,
   Empty,
   Field,
   Logo,
@@ -56,6 +52,7 @@ import {
   historyStatusLabel,
   memoryKindLabel,
 } from './ui';
+import { BrandIcon, PROVIDER_LINKS } from './providers';
 
 export interface SettingsHistoryState {
   items: HistoryItem[] | null;
@@ -74,12 +71,10 @@ export interface SettingsMemoryState {
 
 export interface SettingsProps {
   stack: SettingsPage[];
-  setup: boolean;
   config: PublicConfig;
   voice: VoiceEvent;
   shortcut: ShortcutInfo;
   testResult: TestResultEvent | null;
-  importResult: ImportResultEvent | null;
   history: SettingsHistoryState;
   memory: SettingsMemoryState;
   appearancePreview: Appearance | null;
@@ -92,8 +87,6 @@ export interface SettingsProps {
   onSave: (patch: ConfigPatch) => void;
   onTestLlm: (payload: TestLlmPayload) => void;
   onClearTestResult: () => void;
-  onImport: () => void;
-  onClearImportResult: () => void;
   onRequestHistory: () => void;
   onRequestHistoryDetail: (id: string) => void;
   onClearHistoryDetail: () => void;
@@ -105,14 +98,6 @@ export interface SettingsProps {
   onOpenDataDir: () => void;
   onOpenExternal: (url: string) => void;
   onQuit: () => void;
-}
-
-function voiceSubtitle(voice: VoiceEvent): string {
-  if (!voice.enabled) return '已关闭 · 点击开启后再用语音';
-  if (voice.error) return `不可用：${voice.error}`;
-  if (voice.downloading) return `模型下载中 ${Math.round(voice.downloading.progress * 100)}%`;
-  if (voice.asrReady) return `已就绪 · ${voice.mode === 'remote' ? '远程识别' : '离线识别'}`;
-  return '模型加载中…';
 }
 
 function voiceStatusInfo(voice: VoiceEvent): { status: string; detail: string } {
@@ -137,7 +122,6 @@ function voiceStatusInfo(voice: VoiceEvent): { status: string; detail: string } 
 export function SettingsSheet(props: SettingsProps) {
   const page = props.stack[props.stack.length - 1] ?? 'main';
   const isRoot = page === 'main';
-  const liveAppearance = props.appearancePreview ?? props.config.appearance;
   return (
     <div className="rd-sheet rd-settings">
       <div className="rd-sheet-head">
@@ -151,21 +135,18 @@ export function SettingsSheet(props: SettingsProps) {
           </button>
         )}
         <div className="rd-sheet-title">{SETTINGS_TITLES[page]}</div>
-        {props.setup && page === 'ai' ? <span className="rd-chip rd-chip-accent">首次设置</span> : null}
         <span className="rd-spacer" />
         <button type="button" className="rd-icon-btn" onClick={props.onClose} aria-label="收起设置" title="收起（Esc）">
           <IconClose size={15} />
         </button>
       </div>
       <div className="rd-sheet-body">
-        {page === 'main' && <SettingsHome {...props} appearance={liveAppearance} />}
+        {page === 'main' && <SettingsHome {...props} />}
         {page === 'ai' && <AiPage {...props} />}
         {page === 'voice' && <VoicePage {...props} />}
-        {page === 'watch' && <WatchPage {...props} />}
         {page === 'thinking' && <ThinkingPage {...props} />}
         {page === 'appearance' && <AppearancePage {...props} />}
         {page === 'shortcut' && <ShortcutPage {...props} />}
-        {page === 'import' && <ImportPage {...props} />}
         {page === 'memory' && <MemoryPage {...props} />}
         {page === 'history' && <HistoryPage {...props} />}
         {page === 'more' && <MorePage {...props} />}
@@ -174,76 +155,22 @@ export function SettingsSheet(props: SettingsProps) {
   );
 }
 
-function SettingsHome(props: SettingsProps & { appearance: Appearance }) {
-  const { config, voice, shortcut, history, memory, appearance } = props;
-  const rows: Array<{ page: SettingsPage; icon: ReactNode; title: string; sub: string }> = [
-    {
-      page: 'ai',
-      icon: <IconSparkles />,
-      title: '你的 AI',
-      sub: `${config.llm.model || '尚未配置模型'}${config.llm.apiKeySet ? ' · API Key 已保存' : ' · 尚未填写 API Key'}`,
-    },
-    { page: 'voice', icon: <IconWave />, title: '语音', sub: voiceSubtitle(voice) },
-    {
-      page: 'watch',
-      icon: <IconEye />,
-      title: '主动监控',
-      sub: config.brain.proactiveWatch
-        ? `已开启 · 每 ${config.brain.watchIntervalS} 秒观察一次屏幕`
-        : '已关闭 · 只在你说“开始”时观察屏幕',
-    },
-    {
-      page: 'thinking',
-      icon: <IconBulb />,
-      title: '思考',
-      sub: `结束前反思验证${config.brain.reflection ? '已开启' : '已关闭'} · 最多 ${config.brain.maxSteps} 步`,
-    },
-    {
-      page: 'appearance',
-      icon: <IconPalette />,
-      title: '外观',
-      sub: `${themeLabel(appearance.theme)} · 浮条在${appearance.position === 'bottom' ? '底部' : '顶部'}`,
-    },
-    {
-      page: 'shortcut',
-      icon: <IconKeyboard />,
-      title: '快捷键',
-      sub: shortcut.registered ? `按 ${shortcut.shortcut} 显示 / 隐藏浮条` : '快捷键未生效（可能被占用）',
-    },
-    { page: 'import', icon: <IconImport />, title: '本机导入', sub: '从本机 Skydive / OpenClaw 导入 API Key 与设置' },
-    {
-      page: 'memory',
-      icon: <IconBookmark />,
-      title: '记忆',
-      sub: memory.items
-        ? memory.items.length
-          ? `已记住 ${memory.items.length} 条，可逐条删除`
-          : '还没有记忆'
-        : '查看与管理记住的事',
-    },
-    {
-      page: 'history',
-      icon: <IconHistory />,
-      title: '历史记录',
-      sub: history.items
-        ? history.items.length
-          ? `共 ${history.items.length} 条任务记录`
-          : '还没有历史记录'
-        : '查看过去的任务与步骤',
-    },
-    { page: 'more', icon: <IconMore />, title: '更多', sub: '打开数据目录、查看版本与退出' },
+function SettingsHome(props: SettingsProps) {
+  const rows: Array<{ page: SettingsPage; icon: ReactNode; title: string }> = [
+    { page: 'ai', icon: <IconSparkles />, title: '你的 AI' },
+    { page: 'voice', icon: <IconWave />, title: '语音' },
+    { page: 'thinking', icon: <IconBulb />, title: '思考' },
+    { page: 'appearance', icon: <IconPalette />, title: '外观' },
+    { page: 'shortcut', icon: <IconKeyboard />, title: '快捷键' },
+    { page: 'memory', icon: <IconBookmark />, title: '记忆' },
+    { page: 'history', icon: <IconHistory />, title: '历史记录' },
+    { page: 'more', icon: <IconMore />, title: '更多' },
   ];
   return (
     <>
       <div className="rd-rows">
         {rows.map((row) => (
-          <Row
-            key={row.page}
-            icon={row.icon}
-            title={row.title}
-            sub={row.sub}
-            onClick={() => props.onNavigate(row.page)}
-          />
+          <Row key={row.page} icon={row.icon} title={row.title} onClick={() => props.onNavigate(row.page)} />
         ))}
       </div>
       <div className="rd-settings-foot">Reskydive {props.productVersion}</div>
@@ -251,7 +178,6 @@ function SettingsHome(props: SettingsProps & { appearance: Appearance }) {
   );
 }
 
-/* ------------------------------------------------------------------ */
 /* Shared save footer                                                  */
 /* ------------------------------------------------------------------ */
 
@@ -366,19 +292,27 @@ function AiPage(props: SettingsProps) {
 
   return (
     <>
-      {!config.llm.apiKeySet ? (
-        <Banner tone="info">
-          <b>{props.setup ? '先连接你的 AI 模型' : '还没有可用的 API Key'}</b>
-          <span>
-            {props.setup
-              ? 'Reskydive 还没有可用的 API Key。填好接口地址、模型名和 API Key，点“保存并生效”，本地服务就会用这套配置理解屏幕并执行操作。'
-              : '填好 API Key 后点“保存并生效”，Reskydive 才能理解屏幕并执行操作。'}
-          </span>
-        </Banner>
-      ) : null}
+      <div className="rd-providers">
+        <div className="rd-providers-title">支持的密钥类型</div>
+        <div className="rd-provider-grid">
+          {PROVIDER_LINKS.map((provider) => (
+            <button
+              key={provider.id}
+              type="button"
+              className="rd-provider-btn"
+              onClick={() => props.onOpenExternal(provider.url)}
+              title={`前往 ${provider.name} 获取 API Key`}
+            >
+              <BrandIcon provider={provider} />
+              <span className="rd-provider-name">{provider.name}</span>
+              <IconExternal size={12} />
+            </button>
+          ))}
+        </div>
+      </div>
 
       <div className="rd-form">
-        <Field label="接口地址" htmlFor="rd-ai-url" hint="可以是 OpenAI 兼容接口，或 OpenCode Go 的 /v1 地址。">
+        <Field label="接口地址" htmlFor="rd-ai-url">
           <input
             id="rd-ai-url"
             className="rd-input"
@@ -388,12 +322,11 @@ function AiPage(props: SettingsProps) {
               setBaseUrl(e.target.value);
               touch();
             }}
-            placeholder={DEFAULT_CONFIG.llm.baseUrl}
             autoComplete="off"
             spellCheck={false}
           />
         </Field>
-        <Field label="模型" htmlFor="rd-ai-model" hint="例如 deepseek-v4.1-flash、gpt-5 等。">
+        <Field label="模型" htmlFor="rd-ai-model">
           <input
             id="rd-ai-model"
             className="rd-input"
@@ -403,16 +336,11 @@ function AiPage(props: SettingsProps) {
               setModel(e.target.value);
               touch();
             }}
-            placeholder={DEFAULT_CONFIG.llm.model}
             autoComplete="off"
             spellCheck={false}
           />
         </Field>
-        <Field
-          label="API Key"
-          htmlFor="rd-ai-key"
-          hint={config.llm.apiKeySet ? '已保存 API Key；留空表示保持不变。' : '只保存在本机的数据目录里。'}
-        >
+        <Field label="API Key" htmlFor="rd-ai-key">
           <div className="rd-input-row">
             <input
               id="rd-ai-key"
@@ -423,7 +351,6 @@ function AiPage(props: SettingsProps) {
                 setApiKey(e.target.value);
                 touch();
               }}
-              placeholder={config.llm.apiKeySet ? '已保存（留空保持不变）' : '粘贴你的 API Key'}
               autoComplete="off"
               spellCheck={false}
             />
@@ -437,7 +364,7 @@ function AiPage(props: SettingsProps) {
             </button>
           </div>
         </Field>
-        <Field label="超时" htmlFor="rd-ai-timeout" hint="模型单次请求的最长等待时间。">
+        <Field label="超时" htmlFor="rd-ai-timeout">
           <div className="rd-input-row">
             <input
               id="rd-ai-timeout"
@@ -460,13 +387,6 @@ function AiPage(props: SettingsProps) {
       <div className="rd-actions">
         <button type="button" className="rd-btn" onClick={test} disabled={testing || !urlValid || !modelValid}>
           {testing ? '测试中…' : '测试连接'}
-        </button>
-        <button
-          type="button"
-          className="rd-btn rd-btn-ghost"
-          onClick={() => props.onOpenExternal('https://opencode.ai/go')}
-        >
-          获取 API Key <IconExternal size={12} />
         </button>
       </div>
 
@@ -672,75 +592,6 @@ function VoicePage(props: SettingsProps) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 主动监控                                                            */
-/* ------------------------------------------------------------------ */
-
-function WatchPage(props: SettingsProps) {
-  const { config } = props;
-  const [proactiveWatch, setProactiveWatch] = useState(config.brain.proactiveWatch);
-  const [intervalS, setIntervalS] = useState(String(config.brain.watchIntervalS));
-  const [dirty, setDirty] = useState(false);
-  const [saved, setSaved] = useState(false);
-
-  const touch = (): void => {
-    setDirty(true);
-    setSaved(false);
-  };
-
-  const numberValue = Math.round(Number(intervalS));
-  const valid = Number.isFinite(numberValue) && numberValue >= 2 && numberValue <= 300;
-  const validation = !valid ? '观察间隔需在 2–300 秒之间' : null;
-
-  const save = (): void => {
-    if (validation) return;
-    props.onSave({ brain: { proactiveWatch, watchIntervalS: numberValue } });
-    setDirty(false);
-    setSaved(true);
-  };
-
-  return (
-    <>
-      <div className="rd-form">
-        <div className="rd-switch-row">
-          <div className="rd-switch-text">
-            <span className="rd-switch-title">主动监控</span>
-            <span className="rd-switch-sub">打开后，装上这个工具的那一刻就在观察屏幕；不用一直说“开始”。</span>
-          </div>
-          <Switch
-            checked={proactiveWatch}
-            label="主动监控"
-            onChange={(next) => {
-              setProactiveWatch(next);
-              touch();
-            }}
-          />
-        </div>
-        <Field label="观察间隔" htmlFor="rd-watch-interval" hint="每隔多少秒醒来观察一次屏幕，范围 2–300 秒。">
-          <div className="rd-input-row">
-            <input
-              id="rd-watch-interval"
-              className="rd-input rd-input-narrow"
-              type="number"
-              min={2}
-              max={300}
-              step={1}
-              value={intervalS}
-              onChange={(e) => {
-                setIntervalS(e.target.value);
-                touch();
-              }}
-            />
-            <span className="rd-input-suffix">秒</span>
-          </div>
-        </Field>
-        <div className="rd-hint">操作电脑烧的是 token。主动监控不需要一直说话，但会按间隔消耗一些额度。</div>
-      </div>
-      <SaveBar dirty={dirty} saved={saved} error={validation} onSave={save} />
-    </>
-  );
-}
-
-/* ------------------------------------------------------------------ */
 /* 思考                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -936,83 +787,6 @@ function ShortcutPage(props: SettingsProps) {
         <div className="rd-hint">
           快捷键不可用时，可在右下角托盘图标上右键 → “显示浮条”。Esc 用于：审批时点“不允许”并收起；收起回复、设置、历史；中止聆听或正在进行的任务；空闲时隐藏浮条。
         </div>
-      </div>
-    </>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* 本机导入                                                            */
-/* ------------------------------------------------------------------ */
-
-function ImportPage(props: SettingsProps) {
-  const [busy, setBusy] = useState(false);
-  const [localError, setLocalError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (props.importResult) {
-      setBusy(false);
-      setLocalError(null);
-    }
-  }, [props.importResult]);
-
-  useEffect(() => {
-    if (!busy) return;
-    const timer = window.setTimeout(() => {
-      setBusy(false);
-      setLocalError('导入超时：本地服务没有响应 import_external。');
-    }, 25000);
-    return () => window.clearTimeout(timer);
-  }, [busy]);
-
-  const start = (): void => {
-    if (busy) return;
-    setBusy(true);
-    setLocalError(null);
-    props.onClearImportResult();
-    props.onImport();
-  };
-
-  return (
-    <>
-      <div className="rd-form">
-        <div className="rd-card">
-          <div className="rd-card-title">从本机其他应用导入</div>
-          <p className="rd-card-text">
-            从本机已安装的 Skydive 配置（%APPDATA%\Skydive\config.json）和 OpenClaw 的环境变量里读取 API Key、接口地址与模型名，自动填进 Reskydive 的设置。空值不会覆盖已有配置。
-          </p>
-          <ul className="rd-list">
-            <li>Skydive 配置里的 API Key、接口地址与模型名</li>
-            <li>OpenClaw 环境变量里的 Key 与地址</li>
-            <li>导入完成后立即保存并生效，无需重启</li>
-          </ul>
-        </div>
-
-        <div className="rd-actions">
-          <button type="button" className="rd-btn rd-btn-primary" onClick={start} disabled={busy}>
-            {busy ? (
-              <>
-                <Spinner size={12} /> 导入中…
-              </>
-            ) : (
-              '从本机导入配置'
-            )}
-          </button>
-        </div>
-
-        {props.importResult ? (
-          <div className={`rd-result ${props.importResult.ok ? 'rd-result-ok' : 'rd-result-err'}`} role="status">
-            {props.importResult.ok ? <IconCheck size={13} /> : <IconWarn size={13} />}
-            <span>{props.importResult.message || (props.importResult.ok ? '导入完成' : '导入失败')}</span>
-          </div>
-        ) : localError ? (
-          <div className="rd-result rd-result-err" role="alert">
-            <IconWarn size={13} />
-            <span>{localError}</span>
-          </div>
-        ) : (
-          <div className="rd-hint">只是一次性读取，不会修改 Skydive 或 OpenClaw 的配置。</div>
-        )}
       </div>
     </>
   );

@@ -17,7 +17,6 @@ import {
   type ErrorEvent,
   type HistoryDetailEvent,
   type HistoryEvent,
-  type ImportResultEvent,
   type MemoryEvent,
   type NoticeEvent,
   type OverlayOp,
@@ -66,7 +65,6 @@ const api: ReskydiveApi = {
   getMemory: () => ipcRenderer.send(IPC.cmd, 'get_memory'),
   clearMemory: () => ipcRenderer.send(IPC.cmd, 'clear_memory'),
   deleteMemory: (id: number) => ipcRenderer.send(IPC.cmd, 'delete_memory', id),
-  importExternal: () => ipcRenderer.send(IPC.cmd, 'import_external'),
   testLlm: (payload?: TestLlmPayload) => ipcRenderer.send(IPC.cmd, 'test_llm', payload),
   ping: () => ipcRenderer.send(IPC.cmd, 'ping'),
 
@@ -75,6 +73,7 @@ const api: ReskydiveApi = {
   openDataDir: () => ipcRenderer.send(IPC.openDataDir),
   openExternal: (url: string) => ipcRenderer.send(IPC.openExternal, url),
   quitApp: () => ipcRenderer.send(IPC.quit),
+  completeOnboarding: (patch?: ConfigPatch) => ipcRenderer.send(IPC.onboardingComplete, patch),
   overlayReady: () => ipcRenderer.send(IPC.overlayReady),
   smokeReady: () => ipcRenderer.send(IPC.smokeReady),
 
@@ -90,7 +89,6 @@ const api: ReskydiveApi = {
   onVoice: (cb: (e: VoiceEvent) => void) => subscribe<VoiceEvent>('voice', cb),
   onError: (cb: (e: ErrorEvent) => void) => subscribe<ErrorEvent>('error', cb),
   onNotice: (cb: (e: NoticeEvent) => void) => subscribe<NoticeEvent>('notice', cb),
-  onImportResult: (cb: (e: ImportResultEvent) => void) => subscribe<ImportResultEvent>('import_result', cb),
   onTestResult: (cb: (e: TestResultEvent) => void) => subscribe<TestResultEvent>('test_result', cb),
   onBackend: (cb: (snapshot: BackendSnapshot) => void) => subscribe<BackendSnapshot>('backend', cb),
   onAppearance: (cb: (appearance: Appearance) => void) => subscribe<Appearance>('appearance', cb),

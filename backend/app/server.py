@@ -601,22 +601,6 @@ class Server:
             self._send(client, {"type": "memory", "items": items})
             return
 
-        if mtype == "import_external":
-            res = self.config.import_external()
-            self._send(
-                client,
-                {
-                    "type": "import_result",
-                    "ok": bool(res.get("ok")),
-                    "message": str(res.get("message") or ""),
-                    "config": res.get("config") or self.config.public(),
-                },
-            )
-            self.broadcast(self._config_event())
-            if self.voice is not None:
-                await self.voice.reload()
-            return
-
         if mtype == "test_llm":
             self._spawn(self._test_llm_task(client, msg))
             return

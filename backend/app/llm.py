@@ -44,7 +44,6 @@ DEFAULT_FAKE_FAST = [
 DEFAULT_FAKE_SLOW = ['{"task_completed": true, "should_continue": false, "next_action_plan": ""}']
 DEFAULT_FAKE_PLAN = ['{"tool_calls": []}']
 DEFAULT_FAKE_MEMORY = ["[]"]
-DEFAULT_FAKE_WATCH = ['{"notify": false, "say": ""}']
 
 
 class LLMError(Exception):
@@ -290,7 +289,6 @@ class FakeBackend:
             "reflect": [{"label": "reflect", "content": s} for s in DEFAULT_FAKE_SLOW],
             "plan": [{"label": "plan", "content": s} for s in DEFAULT_FAKE_PLAN],
             "memory": [{"label": "memory", "content": s} for s in DEFAULT_FAKE_MEMORY],
-            "watch": [{"label": "watch", "content": s} for s in DEFAULT_FAKE_WATCH],
         }
 
     def _defaults(self) -> None:
@@ -389,8 +387,11 @@ class LLMClient:
             max_tokens = max(int(max_tokens), 2048)
         elif not effort:
             effort = "none"
+        model = str(llm.get("model") or "").strip()
+        if not model:
+            raise LLMError("未配置 LLM 模型，请在设置中填写。")
         payload: dict[str, Any] = {
-            "model": llm.get("model") or "deepseek-v4.1-flash",
+            "model": model,
             "messages": messages,
             "max_tokens": int(max_tokens),
             "stream": bool(stream),

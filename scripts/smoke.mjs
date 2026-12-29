@@ -21,11 +21,11 @@ const CASES = [
   { view: 'approval', theme: 'dark', name: 'bar-approval.png' },
   { view: 'settings', theme: 'dark', name: 'bar-settings.png' },
   { view: 'history', theme: 'dark', name: 'bar-history.png' },
-  { view: 'setup', theme: 'dark', name: 'bar-setup.png' },
+  { view: 'onboarding', theme: 'dark', name: 'onboarding-welcome.png' },
   { view: 'idle-light', theme: 'light', name: 'bar-idle-light.png' },
 ];
 
-const OBSOLETE = ['home-dark.png', 'home-light.png', 'settings-dark.png', 'settings-light.png'];
+const OBSOLETE = ['home-dark.png', 'home-light.png', 'settings-dark.png', 'settings-light.png', 'bar-setup.png'];
 for (const file of OBSOLETE) rmSync(path.join(shotsDir, file), { force: true });
 
 function isAlive(pid) {

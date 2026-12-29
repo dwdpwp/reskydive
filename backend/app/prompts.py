@@ -1,4 +1,4 @@
-"""Prompts for Reskydive Brain (fast/slow agent, planner, memory, watch, runtime context).
+"""Prompts for Reskydive Brain (fast/slow agent, planner, memory, runtime context).
 
 Kept in one module so the protocol-facing wording can be reviewed in one place.
 The fast/slow prompts are written for vision computer-use models and describe
@@ -7,7 +7,6 @@ the action DSL parsed by ``app.actions``.
 
 from __future__ import annotations
 
-import time
 from typing import Any
 
 # ---------------------------------------------------------------------------
@@ -39,14 +38,12 @@ Available actions (use them exactly; coordinates are pixels in the screenshot):
 - `escalate "reason"` — ask the slow model to think about what to do next.
 - `recall "keyword"` — search past conversations and memories (returns text you will see next step).
 - `remember "text"` — save a durable user preference/fact to long-term memory.
-- `watch "condition"` — start background proactive monitoring for a visual condition.
-- `unwatch` — stop the background watcher.
 - `run_bash "command"` — run a shell command with cmd.exe (use for files, dates, calculations, system info).
 - When the user asks you to draw, highlight, circle, mark or annotate on the screen, use the overlay actions (pen/marker/circle/ellipse/label/caption). Overlays are instantly visible to the user and are NOT included in your screenshot; the result of previous step tells you what was drawn. Never open Snipping Tool, Paint or another app just to draw on the screen.
 - If the request says not to click or type, use only say/overlay actions (and done) — do not touch the mouse or keyboard or open apps.
 - When the requested result is on screen (for example the overlay drawing is done), finish with done "..." in the same step instead of drawing again.
 - Plan tools (only executed in the planning phase):
-  `run_bash "cmd"`, `recall_history "keyword"`, `remember "text"`, `recall "keyword"`, `watch "condition"`, `unwatch`.
+  `run_bash "cmd"`, `recall_history "keyword"`, `remember "text"`, `recall "keyword"`.
 
 Overlay actions (annotation only, do NOT affect the desktop):
 - `pen X1 Y1 X2 Y2 ... [color=coral] [width=6] [ttl=60000]` — freehand annotation through the points.
@@ -101,8 +98,6 @@ PLANNER_SYSTEM = (
     "- recall_history: {\"keyword\": \"...\"} — search past sessions for relevant context.\n"
     "- recall: {\"keyword\": \"...\"} — search saved user memories.\n"
     "- remember: {\"text\": \"...\"} — save a durable user preference or fact.\n"
-    "- watch: {\"condition\": \"...\"} — set a background proactive watch condition.\n"
-    "- unwatch: {} — clear the proactive watch condition.\n\n"
     "Reply with ONLY a JSON object of the form:\n"
     '{"tool_calls": [{"name": "tool_name", "arguments": {...}}]}\n'
     "Use at most 3 tool calls, only when they are truly needed. If no tool is needed reply "
@@ -120,14 +115,6 @@ MEMORY_EXTRACTION_SYSTEM = (
     "Keep only stable facts or preferences about the user (name, language, preferences, recurring tasks, "
     "important account/context details the user shared). Do not include secrets, passwords, API keys, one-off task "
     "details, or anything about the assistant. If nothing is worth remembering, return []."
-)
-
-WATCH_SYSTEM = (
-    "You are the background watcher of Reskydive Brain. You receive a small screenshot of the user's screen and a "
-    "condition to watch for. Decide whether the condition is visually true right now. "
-    'Reply with ONLY JSON: {"notify": true|false, "say": "short message in the user\'s language"}. '
-    "Set notify=true only when you clearly see the condition is satisfied. When unsure, use notify=false. "
-    "Say must be brief and natural; empty if notify=false."
 )
 
 MEMORY_HEADER = "Known user memories:\n"
@@ -209,15 +196,6 @@ def build_memory_user_text(request_text: str, assistant_text: str, action_lines:
         lines.append("Actions taken:\n" + "\n".join(action_lines[-30:]))
     lines.append("Return the JSON array of memory strings.")
     return "\n\n".join(lines)
-
-
-def build_watch_user_text(condition: str, now: float | None = None) -> str:
-    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now if now is not None else time.time()))
-    return (
-        f"Time now: {stamp}\nWatch condition:\n{condition}\n"
-        "The image is a small screenshot of the user's primary screen just now. "
-        'Reply with only {"notify": bool, "say": "..."}.'
-    )
 
 
 def state_label(state: str) -> str:

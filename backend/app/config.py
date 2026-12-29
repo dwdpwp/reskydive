@@ -19,8 +19,8 @@ from typing import Any
 
 log = logging.getLogger("reskydive.config")
 
-DEFAULT_LLM_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
-DEFAULT_LLM_MODEL = "deepseek-v4.1-flash"
+DEFAULT_LLM_BASE_URL = ""
+DEFAULT_LLM_MODEL = ""
 DEFAULT_ASR_MODEL = "FunAudioLLM/SenseVoiceSmall"
 
 SECRET_CLEAR = "__clear__"
@@ -48,8 +48,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "jpegQuality": 72,
         "maxSteps": 50,
         "reflection": True,
-        "proactiveWatch": False,
-        "watchIntervalS": 6,
         "inactivityLockS": 600,
     },
     "appearance": {"theme": "auto", "position": "top"},
@@ -149,134 +147,6 @@ def _str(value: Any) -> str:
 
 
 # ---------------------------------------------------------------------------
-# external import sources
-# ---------------------------------------------------------------------------
-
-
-def _app_root() -> Path:
-    """Directory that contains bundled resources / neighbouring portable installs."""
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parents[1]
-
-
-def _external_settings_paths() -> list[Path]:
-    override = os.environ.get("RESKYDIVE_IMPORT_SETTINGS", "").strip()
-    if override:
-        return [Path(override)]
-    paths: list[Path] = []
-    local = os.environ.get("LOCALAPPDATA", "")
-    if local:
-        paths.append(Path(local) / "MiniSkydive" / "settings.json")
-    appdata = os.environ.get("APPDATA", "")
-    if appdata:
-        paths.append(Path(appdata) / "MiniSkydive" / "settings.json")
-    root = _app_root()
-    for base in (root, root.parent):
-        paths.append(base / "MiniSkydive-Windows" / "settings.json")
-    return paths
-
-
-def _external_env_paths() -> list[Path]:
-    override = os.environ.get("RESKYDIVE_IMPORT_ENV_FILE", "").strip()
-    if override:
-        return [Path(override)]
-    paths: list[Path] = [Path("D:/MiniSkydive-Windows/.env.local")]
-    root = _app_root()
-    for base in (root, root.parent):
-        paths.append(base / "MiniSkydive-Windows" / ".env.local")
-    local = os.environ.get("LOCALAPPDATA", "")
-    if local:
-        paths.append(Path(local) / "MiniSkydive" / ".env.local")
-    home = os.environ.get("USERPROFILE", "")
-    if home:
-        paths.append(Path(home) / "MiniSkydive-Windows" / ".env.local")
-    return paths
-
-
-def _flatten_settings(data: dict[str, Any]) -> dict[str, Any]:
-    """Flatten one level of nested MiniSkydive-style settings (e.g. ``llm: {url, model}``)."""
-    out: dict[str, Any] = {}
-    for key, value in data.items():
-        if isinstance(value, dict):
-            for sub_key, sub_value in value.items():
-                if isinstance(sub_value, (str, int, float)):
-                    out.setdefault(f"{key}.{sub_key}", sub_value)
-                    out.setdefault(sub_key, sub_value)
-        elif isinstance(value, (str, int, float)):
-            out[key] = value
-    return out
-
-
-def _first_value(mapping: dict[str, Any], keys: list[str]) -> str:
-    for key in keys:
-        value = mapping.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return ""
-
-
-def _read_env_file(path: Path) -> dict[str, str]:
-    values: dict[str, str] = {}
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return values
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        if key.lower().startswith("export "):
-            key = key[7:].strip()
-        value = value.strip().strip('"').strip("'")
-        if key and value and key not in values:
-            values[key] = value
-    return values
-
-
-def _collect_import_candidates() -> dict[str, str]:
-    settings: dict[str, Any] = {}
-    for path in _external_settings_paths():
-        try:
-            if not path.is_file():
-                continue
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(data, dict):
-            for key, value in _flatten_settings(data).items():
-                settings.setdefault(key, value)
-
-    env_values: dict[str, str] = {}
-    for path in _external_env_paths():
-        for key, value in _read_env_file(path).items():
-            env_values.setdefault(key, value)
-
-    base_url = _first_value(settings, ["url", "base_url", "baseUrl", "llm.url", "llm.base_url", "llm.baseUrl"])
-    model = _first_value(settings, ["model", "llm.model"])
-    api_key = _first_value(env_values, ["SKYDIVE_API_TOKEN", "SKYDIVE_API_KEY", "SKYDIVE_LLM_API_KEY", "LLM_API_KEY", "OPENAI_API_KEY"])
-    if not api_key:
-        api_key = _first_value(settings, ["apiKey", "api_key", "llm_api_key", "llm.apiKey", "skydive_api_token", "token"])
-    asr_mode = _first_value(settings, ["asr_mode", "asrMode", "asr.mode"]).lower()
-    asr_endpoint = _first_value(settings, ["asr_endpoint", "asrEndpoint", "asr.endpoint", "asr_url"])
-    asr_model = _first_value(settings, ["asr_model", "asrModel", "asr.model"])
-    asr_key = _first_value(env_values, ["SKYDIVE_ASR_KEY", "ASR_API_KEY", "SILICONFLOW_API_KEY"])
-    if not asr_key:
-        asr_key = _first_value(settings, ["asrKey", "asr_key", "asr_api_key", "asr.apiKey"])
-    return {
-        "baseUrl": base_url,
-        "model": model,
-        "apiKey": api_key,
-        "asrMode": asr_mode,
-        "asrEndpoint": asr_endpoint,
-        "asrModel": asr_model,
-        "asrKey": asr_key,
-    }
-
-
-# ---------------------------------------------------------------------------
 # ConfigStore
 # ---------------------------------------------------------------------------
 
@@ -305,10 +175,7 @@ class ConfigStore:
         if isinstance(loaded, dict):
             self._apply_loaded(loaded)
         self._apply_env()
-        imported: list[str] = []
-        if not self._cfg["llm"]["apiKey"]:
-            imported = self._apply_import()
-        if loaded is None or imported:
+        if loaded is None:
             self._save()
 
     def _apply_loaded(self, data: dict[str, Any]) -> None:
@@ -346,8 +213,8 @@ class ConfigStore:
 
     def _normalize(self) -> None:
         c = self._cfg
-        c["llm"]["baseUrl"] = _str(c["llm"]["baseUrl"]).rstrip("/") or DEFAULT_LLM_BASE_URL
-        c["llm"]["model"] = _str(c["llm"]["model"]) or DEFAULT_LLM_MODEL
+        c["llm"]["baseUrl"] = _str(c["llm"]["baseUrl"]).rstrip("/")
+        c["llm"]["model"] = _str(c["llm"]["model"])
         c["llm"]["timeoutS"] = int(_clamp(int(c["llm"]["timeoutS"]), 5, 600))
         c["llm"]["maxTokensFast"] = int(_clamp(int(c["llm"]["maxTokensFast"]), 64, 8192))
         c["llm"]["maxTokensSlow"] = int(_clamp(int(c["llm"]["maxTokensSlow"]), 64, 16384))
@@ -368,7 +235,6 @@ class ConfigStore:
         brain["screenMaxEdge"] = int(_clamp(int(brain["screenMaxEdge"]), 320, 3840))
         brain["jpegQuality"] = int(_clamp(int(brain["jpegQuality"]), 30, 95))
         brain["maxSteps"] = int(_clamp(int(brain["maxSteps"]), 1, 100))
-        brain["watchIntervalS"] = float(_clamp(float(brain["watchIntervalS"]), 1, 120))
         brain["inactivityLockS"] = int(_clamp(int(brain["inactivityLockS"]), 0, 86400))
         if c["appearance"].get("theme") not in ("auto", "dark", "light"):
             c["appearance"]["theme"] = "auto"
@@ -470,53 +336,3 @@ class ConfigStore:
                 # normalization may fold changes away; recompute changed set conservatively
                 self._save()
         return changed
-
-    # -- external import ----------------------------------------------------
-
-    def _apply_import(self) -> list[str]:
-        candidates = _collect_import_candidates()
-        imported: list[str] = []
-        llm = self._cfg["llm"]
-        voice = self._cfg["voice"]
-        if candidates["apiKey"] and not llm["apiKey"]:
-            llm["apiKey"] = candidates["apiKey"]
-            imported.append("llm.apiKey")
-        if candidates["baseUrl"] and candidates["baseUrl"].rstrip("/") != llm["baseUrl"]:
-            if llm["baseUrl"] in ("", DEFAULT_LLM_BASE_URL):
-                llm["baseUrl"] = candidates["baseUrl"].rstrip("/")
-                imported.append("llm.baseUrl")
-        if candidates["model"] and candidates["model"] != llm["model"]:
-            if llm["model"] in ("", DEFAULT_LLM_MODEL):
-                llm["model"] = candidates["model"]
-                imported.append("llm.model")
-        if candidates["asrEndpoint"] and not voice["asrEndpoint"]:
-            voice["asrEndpoint"] = candidates["asrEndpoint"]
-            imported.append("voice.asrEndpoint")
-        if candidates["asrModel"] and candidates["asrModel"] != voice["asrModel"]:
-            if voice["asrModel"] in ("", DEFAULT_ASR_MODEL):
-                voice["asrModel"] = candidates["asrModel"]
-                imported.append("voice.asrModel")
-        if candidates["asrKey"] and not voice["asrKey"]:
-            voice["asrKey"] = candidates["asrKey"]
-            imported.append("voice.asrKey")
-        if candidates["asrMode"] == "http" and voice["asrMode"] == "local" and voice["asrEndpoint"]:
-            if voice["asrKey"] or not candidates["asrKey"]:
-                # Only auto-switch to remote ASR when a key is available for it.
-                if voice["asrKey"]:
-                    voice["asrMode"] = "http"
-                    imported.append("voice.asrMode")
-        self._normalize()
-        return imported
-
-    def import_external(self) -> dict[str, Any]:
-        with self._lock:
-            imported = self._apply_import()
-            if imported:
-                self._save()
-        ok = bool(imported)
-        return {
-            "ok": ok,
-            "message": "已从 MiniSkydive 导入配置" if ok else "未找到可导入的配置（或当前配置已完整）",
-            "config": self.public(),
-            "imported": imported,
-        }

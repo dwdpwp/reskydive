@@ -197,8 +197,6 @@ class ParserTests(unittest.TestCase):
             ("noop", "noop"),
             ("escalate \"needs planning\"", "escalate"),
             ('ask "Really delete?"', "ask"),
-            ('watch "download finished"', "watch"),
-            ("unwatch", "unwatch"),
             ('remember "user prefers dark mode"', "remember"),
             ('recall "theme"', "recall"),
             ('recall_history "clicked"', "recall_history"),

@@ -1,5 +1,5 @@
 """Agent orchestration: fast/slow loop, action execution, approval, steering,
-proactive watch and history bookkeeping.
+history bookkeeping and turn orchestration.
 
 This module is deliberately independent from the transport layer: the server
 (or tests) pushes events in via :meth:`Agent.handle_message` and receives
@@ -42,11 +42,9 @@ from .prompts import (
     FAST_SYSTEM,
     MEMORY_EXTRACTION_SYSTEM,
     SLOW_SYSTEM,
-    WATCH_SYSTEM,
     build_fast_user_text,
     build_memory_user_text,
     build_reflection_user_text,
-    build_watch_user_text,
     unknown_action_note,
 )
 from .screen import Frame, ScreenProvider
@@ -69,7 +67,7 @@ ALLOWED_TRANSITIONS: dict[str, set[str]] = {
 
 NON_ACTION_VERBS = {"noop", "done", "escalate", "ask"}
 # Planner tool verbs that the fast model may also emit directly as command lines.
-FAST_TOOL_VERBS = {"run_bash", "recall_history", "remember", "recall", "watch", "unwatch"}
+FAST_TOOL_VERBS = {"run_bash", "recall_history", "remember", "recall"}
 # Extra slow-reflect rounds allowed while the planned tool chain is still running.
 MAX_REFLECT_TOOL_ROUNDS = 8
 
@@ -80,8 +78,6 @@ PLAN_TOOL_NAMES = {
     "recall_history",
     "remember",
     "recall",
-    "watch",
-    "unwatch",
 }
 
 _ACTION_DETAIL = {
@@ -188,8 +184,6 @@ class Agent:
         self._worker: asyncio.Task | None = None
         self._pump: asyncio.Task | None = None
         self._cleanup_task: asyncio.Task | None = None
-        self._proactive_task: asyncio.Task | None = None
-        self._proactive_stop = asyncio.Event()
         self._bg_tasks: set[asyncio.Task] = set()
 
         # Session / turn state ------------------------------------------------
@@ -225,13 +219,6 @@ class Agent:
         self.state_detail = ""
         self._state_since = now_ms()
         self._last_activity = time.time()
-        self.watch_condition = ""
-
-        # Proactive watch bookkeeping ----------------------------------------
-        self._watch_prev: Any = None
-        self._watch_streak = 0
-        self._watch_prev_condition = ""
-        self._last_watch_check = 0.0
 
         # Emit the initial state once the event loop is running? Server reads
         # agent.state directly for the hello message; nothing to do here.
@@ -247,13 +234,10 @@ class Agent:
             self._pump = asyncio.create_task(self._out_loop(), name="agent-out")
         if self._cleanup_task is None or self._cleanup_task.done():
             self._cleanup_task = asyncio.create_task(self._cleanup_loop(), name="agent-cleanup")
-        if self._proactive_task is None or self._proactive_task.done():
-            self._proactive_task = asyncio.create_task(self._proactive_loop(), name="agent-watch")
 
     async def shutdown(self) -> None:
-        self._proactive_stop.set()
         await self.cancel_current("shutdown")
-        tasks = [self._proactive_task, self._worker, self._pump, self._cleanup_task]
+        tasks = [self._worker, self._pump, self._cleanup_task]
         for task in tasks:
             if task is not None and not task.done():
                 task.cancel()
@@ -266,7 +250,7 @@ class Agent:
         for task in list(self._bg_tasks):
             if not task.done():
                 task.cancel()
-        self._worker = self._pump = self._cleanup_task = self._proactive_task = None
+        self._worker = self._pump = self._cleanup_task = None
         try:
             self.history.close()
         except Exception:
@@ -679,11 +663,7 @@ class Agent:
             return []
 
     def _status_line(self) -> str:
-        brain = self._brain()
-        txt = "proactive monitoring enabled" if _as_bool(brain.get("proactiveWatch")) else "proactive monitoring disabled"
-        if self.watch_condition:
-            txt += f"; watch condition: {self.watch_condition}"
-        return txt
+        return ""
 
     def _last_result_text(self) -> str:
         parts: list[str] = []
@@ -852,8 +832,8 @@ class Agent:
                     self._reflect_history.append(f"Step {step}: tool {name} -> {injection[:300]}")
             # ---- planner tool command lines from the fast model ------------
             # The DSL also lets the fast model emit run_bash/recall_history/
-            # remember/recall/watch/unwatch directly; run them as tools and feed
-            # the results back on the next step.
+            # remember/recall directly; run them as tools and feed the results
+            # back on the next step.
             for action in script.actions:
                 if action.verb not in FAST_TOOL_VERBS:
                     continue
@@ -865,8 +845,6 @@ class Agent:
                     targs = {"query": ttext}
                 elif tname == "remember":
                     targs = {"text": ttext}
-                elif tname == "watch":
-                    targs = {"condition": ttext}
                 else:
                     targs = {}
                 try:
@@ -1090,7 +1068,7 @@ class Agent:
             return None
         first, _, rest = text.partition(" ")
         verb = first.strip().strip("`").rstrip(":").lower()
-        tool_names = ("run_bash", "recall_history", "remember", "recall", "watch", "unwatch")
+        tool_names = ("run_bash", "recall_history", "remember", "recall")
         if verb not in tool_names:
             return None
         rest = rest.strip()
@@ -1098,8 +1076,6 @@ class Agent:
             rest = rest[1:-1].strip()
         if len(rest) >= 2 and rest[0] == rest[-1] and rest[0] in ('"', "'"):
             rest = rest[1:-1].strip()
-        if verb == "unwatch":
-            return ("unwatch", {})
         if not rest:
             return None
         if verb == "run_bash":
@@ -1110,8 +1086,6 @@ class Agent:
             return ("remember", {"text": rest})
         if verb == "recall":
             return ("recall", {"query": rest})
-        if verb == "watch":
-            return ("watch", {"condition": rest})
         return None
 
     @staticmethod
@@ -1179,30 +1153,6 @@ class Agent:
                 return "No matching memories."
             lines = [f"- {r['text']}" for r in rows]
             return "Memories:\n" + "\n".join(lines)[:3000]
-        if name == "watch":
-            condition = str(args.get("condition") or args.get("text") or args.get("query") or "").strip()
-            if not condition:
-                return "watch: condition is required."
-            self.watch_condition = condition[:1000]
-            self._watch_prev = None
-            self._watch_streak = 0
-            self._watch_prev_condition = self.watch_condition
-            brain = self._brain()
-            enabled = _as_bool(brain.get("proactiveWatch"), False)
-            note = (
-                "Watcher armed; proactive monitoring is enabled and will check periodically."
-                if enabled
-                else "Watcher armed, but proactive monitoring is currently disabled in settings "
-                "(`proactiveWatch=false`), so it will only start once enabled."
-            )
-            return f"Watch condition set: {self.watch_condition}\n{note}"
-        if name == "unwatch":
-            had = bool(self.watch_condition)
-            self.watch_condition = ""
-            self._watch_prev = None
-            self._watch_streak = 0
-            self._watch_prev_condition = ""
-            return "Watch condition cleared." if had else "No watch condition was set."
         if name == "wait":
             ms = _safe_int(args.get("ms") or args.get("durationMs") or args.get("ms"), 1000)
             await _sleep_cancellable(max(0.0, min(ms, 30000)) / 1000.0)
@@ -1384,113 +1334,6 @@ class Agent:
         if self.state == "idle" and not self.busy and (time.time() - self._last_activity) >= lock_s:
             if self.set_state("locked", ""):
                 self._emit_notice("已闲置 10 分钟，已锁定。点击浮条或按麦克风解锁。")
-
-    # ------------------------------------------------------------------
-    # Proactive watch
-    # ------------------------------------------------------------------
-
-    async def _proactive_loop(self) -> None:
-        try:
-            while not self._proactive_stop.is_set():
-                try:
-                    await self._proactive_tick()
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    log.exception("proactive watch tick failed")
-                try:
-                    await asyncio.wait_for(self._proactive_stop.wait(), timeout=1.0)
-                except asyncio.TimeoutError:
-                    pass
-        except asyncio.CancelledError:
-            raise
-
-    async def _proactive_tick(self, *, force: bool = False) -> None:
-        brain = self._brain()
-        if not _as_bool(brain.get("proactiveWatch"), False):
-            return
-        condition = (self.watch_condition or "").strip()
-        if not condition:
-            return
-        if self.state != "idle" or self.busy:
-            return
-        interval = max(0.5, float(brain.get("watchIntervalS") or 6))
-        now = time.monotonic()
-        if not force and (now - self._last_watch_check) < interval:
-            return
-        self._last_watch_check = now
-        try:
-            img = await self.screen.preview(320)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.debug("watch preview failed", exc_info=True)
-            return
-        if condition != self._watch_prev_condition:
-            self._watch_prev = None
-            self._watch_streak = 0
-            self._watch_prev_condition = condition
-        prev = self._watch_prev
-        if prev is None:
-            self._watch_prev = img
-            self._watch_streak = 0
-            return
-        ratio = _image_change_ratio(prev, img)
-        self._watch_prev = img
-        if ratio > 0.06:
-            self._watch_streak += 1
-        else:
-            self._watch_streak = 0
-        single_big = ratio >= 0.40
-        if not (self._watch_streak >= 2 or single_big):
-            return
-        self._watch_streak = 0
-        # Only notify if the watcher is still armed and we're still idle.
-        if self._current_task is not None and not self._current_task.done():
-            return
-        await self._watch_notify(condition, img)
-
-    async def _watch_notify(self, condition: str, image: Any) -> None:
-        self.set_state("working", "正在检查监控条件…")
-        try:
-            msg_text = build_watch_user_text(condition)
-            jpeg = _image_to_jpeg(image)
-            messages = [
-                {"role": "system", "content": WATCH_SYSTEM},
-                {"role": "user", "content": user_content(msg_text, [jpeg])},
-            ]
-            try:
-                response = await self.llm.complete(messages, max_tokens=300, label="watch")
-                raw = response.content or ""
-                notify = False
-                say = ""
-                try:
-                    data = parse_json_loose(raw)
-                    if isinstance(data, dict):
-                        notify = _as_bool(data.get("notify"), False)
-                        say = str(data.get("say") or data.get("message") or "").strip()
-                except ValueError:
-                    notify = False
-                if notify:
-                    text = say or "监控条件已触发。"
-                    self._publish_watch_transcript(text)
-                    self._emit_notice(f"监控条件已触发：{condition}")
-                    self.watch_condition = ""
-                    self._watch_prev = None
-                    self._watch_prev_condition = ""
-                    self._beep()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                log.info("watch notify failed: %s", exc)
-        finally:
-            if self.state == "working":
-                self.set_state("idle", "")
-
-    def _publish_watch_transcript(self, text: str) -> None:
-        self._a_seq += 1
-        tid = f"a{self._a_seq}"
-        self._emit_transcript(tid, "assistant", text, False)
 
     # ------------------------------------------------------------------
     # Auto memory extraction (real mode only)

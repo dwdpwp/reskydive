@@ -11,7 +11,7 @@
  * `.e2e-tmp/<mode>/`.
  */
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -54,15 +54,35 @@ const FAKE_SCRIPT = {
   slow: ['{"task_completed":true,"should_continue":false,"next_action_plan":""}'],
   plan: ['{"tool_calls":[]}'],
   memory: ['[]'],
-  watch: ['{"notify":false,"say":""}'],
 };
 const fakeScriptPath = path.join(outDir, 'fake-script.json');
 if (mode === 'fake') writeFileSync(fakeScriptPath, JSON.stringify(FAKE_SCRIPT, null, 2), 'utf8');
+// The main flow tests the bar, not the first-run wizard: seed userData with
+// onboardingDone so the app opens straight onto the pill.
+const userDataDir = path.join(outDir, 'userData');
+mkdirSync(dataDir, { recursive: true });
+mkdirSync(userDataDir, { recursive: true });
+writeFileSync(
+  path.join(userDataDir, 'settings.json'),
+  JSON.stringify({ appearance: { theme: 'dark', position: 'top' }, offset: { x: 0, y: 0 }, onboardingDone: true }, null, 2),
+  'utf8',
+);
 if (mode === 'fake') {
-  // Pre-seed a fake API key so the first-run setup sheet stays closed and the
-  // main pill input is the only input in the DOM.
-  mkdirSync(dataDir, { recursive: true });
+  // Pre-seed a fake API key so the first-run wizard stays closed and the
+  // main pill input is the only task input in the DOM.
   writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({ llm: { apiKey: 'e2e-fake-key' } }, null, 2), 'utf8');
+} else {
+  // Real mode reuses the locally configured Reskydive key unless the caller
+  // supplies RESKYDIVE_LLM_API_KEY (config.json stays in the ignored tmp dir).
+  const localCfg = path.join(process.env.LOCALAPPDATA || '', 'Reskydive', 'config.json');
+  if (!process.env.RESKYDIVE_LLM_API_KEY && existsSync(localCfg)) {
+    try {
+      const src = JSON.parse(readFileSync(localCfg, 'utf8'));
+      if (src && src.llm) writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({ llm: src.llm }, null, 2), 'utf8');
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 const checks = [];
@@ -191,8 +211,8 @@ async function waitFor(label, fn, timeoutMs, intervalMs = 300) {
 const BOOTSTRAP_COLLECTOR = `(() => {
   const E = (window.__e2e = {
     states: [], transcripts: [], actions: [], approvals: [], notices: [], errors: [],
-    history: null, historyDetail: null, importResult: null, testResult: null,
-    backend: null, bootstrap: null, voice: [], overlayOps: [],
+    history: null, historyDetail: null, testResult: null,
+    backend: null, bootstrap: null, voice: [], overlayOps: [], onboardingDone: null,
   });
   const r = window.reskydive;
   const grab = (k) => (v) => E[k].push(v);
@@ -205,10 +225,9 @@ const BOOTSTRAP_COLLECTOR = `(() => {
   r.onVoice(grab('voice'));
   r.onHistory((e) => { E.history = e; });
   r.onHistoryDetail((e) => { E.historyDetail = e; });
-  r.onImportResult((e) => { E.importResult = e; });
   r.onTestResult((e) => { E.testResult = e; });
   r.onBackend((b) => { E.backend = b; });
-  if (r.bootstrap) r.bootstrap().then((b) => { E.bootstrap = b; E.backend = b.backend; }).catch(() => {});
+  if (r.bootstrap) r.bootstrap().then((b) => { E.bootstrap = b; E.backend = b.backend; E.onboardingDone = b.onboardingDone; }).catch(() => {});
   return true;
 })()`;
 
@@ -357,10 +376,178 @@ async function clickSelector(cdp, selector) {
   await sleep(200);
 }
 
+/* ---- first-run onboarding flow (separate process, fresh userData) ------- */
+
+async function runOnboardingFlow() {
+  const port = cdpPort + 7;
+  const onbRoot = path.join(outDir, 'onboarding');
+  const onbData = path.join(onbRoot, 'data');
+  const onbUser = path.join(onbRoot, 'userData');
+  rmSync(onbRoot, { recursive: true, force: true });
+  mkdirSync(onbData, { recursive: true });
+  mkdirSync(onbUser, { recursive: true });
+  const electronPath = packagedExe || resolveElectronPath();
+  const env = {
+    ...process.env,
+    RESKYDIVE_DATA_DIR: onbData,
+    RESKYDIVE_USER_DATA_DIR: onbUser,
+    RESKYDIVE_FAKE_LLM: '1',
+    RESKYDIVE_FAKE_SCREEN: '1',
+    RESKYDIVE_DRY_RUN: '1',
+    RESKYDIVE_DISABLE_VOICE: '1',
+    RESKYDIVE_FAKE_SCRIPT: fakeScriptPath,
+  };
+  if (packagedExe && process.platform === 'win32') env.RESKYDIVE_SHORTCUT_ROOT = path.join(onbRoot, 'shortcut-root');
+  const child = spawn(
+    electronPath,
+    packagedExe ? [`--remote-debugging-port=${port}`, '--remote-allow-origins=*'] : ['.', `--remote-debugging-port=${port}`, '--remote-allow-origins=*'],
+    { cwd: packagedExe ? path.dirname(electronPath) : root, env, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  let exited = false;
+  let log = '';
+  child.stdout.on('data', (c) => { log += c.toString(); });
+  child.stderr.on('data', (c) => { log += c.toString(); });
+  child.on('exit', () => { exited = true; });
+  let onb;
+  let bar;
+  try {
+    const target = await (async () => {
+      const deadline = Date.now() + 40000;
+      while (Date.now() < deadline) {
+        try {
+          const list = await fetchJson(`http://127.0.0.1:${port}/json/list`);
+          const page = list.find((t) => t.type === 'page' && t.url.includes('#/onboarding') && t.webSocketDebuggerUrl);
+          if (page) return page;
+        } catch {
+          /* retry */
+        }
+        await sleep(300);
+      }
+      throw new Error('onboarding target not found on CDP');
+    })();
+    onb = new Cdp(target.webSocketDebuggerUrl);
+    await onb.connect();
+    await onb.send('Runtime.enable');
+    const ev = (expr) => onb.evaluate(expr);
+    const clickPrimary = (label) => ev(`(() => {
+      const b = [...document.querySelectorAll('.rd-onb-btn-primary')].find((x) => (x.textContent || '').trim() === ${JSON.stringify(label)} && !x.disabled);
+      if (!b) return false;
+      b.click();
+      return true;
+    })()`);
+    const setField = (index, value) => ev(`(() => {
+      const el = document.querySelectorAll('.rd-onb-input')[${index}];
+      if (!el) return false;
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      set.call(el, ${JSON.stringify(value)});
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`);
+    await waitFor('onboarding rendered', async () => ev("Boolean(document.querySelector('.rd-onb'))"), 20000);
+    check('onboarding window shown on first run', true, target.url);
+    await waitFor('welcome step', async () => ev("Boolean(document.querySelector('.rd-onb .rd-onb-btn-primary'))"), 8000);
+    await clickPrimary('继续');
+    await waitFor('provider step', async () => ev("document.querySelectorAll('.rd-onb-input').length === 3"), 8000);
+    check(
+      'onboarding lists provider shortcuts',
+      await ev("document.querySelectorAll('.rd-onb-provider').length >= 5"),
+      await ev("JSON.stringify([...document.querySelectorAll('.rd-onb-provider')].map((b) => b.textContent.trim()))"),
+    );
+    // Wait for the local brain, then fill the AI provider form.
+    await waitFor(
+      'onboarding backend connected',
+      async () => ev("window.reskydive.bootstrap().then((b) => b.backend && b.backend.state === 'connected')"),
+      45000,
+    );
+    // Let the backend's first config event arrive before typing into the form.
+    await sleep(800);
+    await setField(0, 'https://e2e.invalid/v1');
+    await setField(1, 'e2e-model');
+    await setField(2, 'e2e-onb-key');
+    await sleep(200);
+    await waitFor(
+      'onboarding form valid',
+      async () => ev("(() => { const b = [...document.querySelectorAll('.rd-onb-btn-primary')].find((x) => (x.textContent || '').trim() === '继续'); return Boolean(b && !b.disabled); })()"),
+      5000,
+    );
+    await ev("(() => { const b = [...document.querySelectorAll('.rd-onb-test-row .rd-onb-btn')][0]; if (!b || b.disabled) return false; b.click(); return true; })()");
+    await waitFor('connection test result', async () => ev("Boolean(document.querySelector('.rd-onb-status.is-ok'))"), 15000);
+    check('onboarding test connection works', true, '');
+    await clickPrimary('继续');
+    await waitFor('voice step', async () => ev("Boolean(document.querySelector('.rd-onb-switch'))"), 8000);
+    await clickPrimary('继续');
+    await waitFor('shortcut step', async () => ev("document.body.innerText.includes('Alt + 空格') && document.body.innerText.includes('托盘图标')"), 8000);
+    await clickPrimary('继续');
+    await waitFor('security step', async () => ev("document.body.innerText.includes('敏感操作先确认')"), 8000);
+    await clickPrimary('继续');
+    await waitFor('ready step', async () => ev("Boolean(document.querySelector('.rd-onb-ready'))"), 8000);
+    await clickPrimary('开始使用');
+    await waitFor(
+      'onboarding completed and persisted',
+      async () => {
+        try {
+          const st = JSON.parse(readFileSync(path.join(onbUser, 'settings.json'), 'utf8'));
+          return st.onboardingDone === true;
+        } catch {
+          return false;
+        }
+      },
+      10000,
+    );
+    check('onboarding completes and saves settings', true, '');
+    const barTarget = await waitFor(
+      'bar target after onboarding',
+      async () => {
+        const list = await fetchJson(`http://127.0.0.1:${port}/json/list`);
+        return list.find((t) => t.type === 'page' && t.url.includes('index.html') && !t.url.includes('#/onboarding') && !t.url.includes('#/overlay') && t.webSocketDebuggerUrl) || null;
+      },
+      10000,
+    );
+    bar = new Cdp(barTarget.webSocketDebuggerUrl);
+    await bar.connect();
+    await bar.send('Runtime.enable');
+    await waitFor(
+      'bar visible after onboarding',
+      async () => bar.evaluate("Boolean(document.querySelector('.rd-pill')) && document.querySelector('.rd-app')?.getAttribute('data-panel') === 'none'"),
+      10000,
+    );
+    check('bar appears after onboarding', true, '');
+    const boot = await bar.evaluate('window.reskydive.bootstrap()');
+    check('onboardingDone in bootstrap', boot.onboardingDone === true, `onboardingDone=${boot.onboardingDone}`);
+    const cfgFile = path.join(onbData, 'config.json');
+    await waitFor('onboarding config saved', async () => existsSync(cfgFile), 8000);
+    const cfg = JSON.parse(readFileSync(cfgFile, 'utf8'));
+    check(
+      'onboarding saves AI config',
+      cfg?.llm?.apiKey === 'e2e-onb-key' && cfg?.llm?.baseUrl === 'https://e2e.invalid/v1' && cfg?.llm?.model === 'e2e-model',
+      `llm=${JSON.stringify({ baseUrl: cfg?.llm?.baseUrl, model: cfg?.llm?.model, keySet: Boolean(cfg?.llm?.apiKey) })}`,
+    );
+    await bar.evaluate('window.reskydive.quitApp()').catch(() => {});
+  } finally {
+    try {
+      onb?.close();
+      bar?.close();
+    } catch {
+      /* ignore */
+    }
+    const deadline = Date.now() + 10000;
+    while (!exited && Date.now() < deadline) await sleep(200);
+    if (!exited) {
+      try {
+        child.kill();
+      } catch {
+        /* ignore */
+      }
+      if (log) console.log(`[e2e] onboarding app log tail:\n${log.slice(-1500)}`);
+    }
+  }
+}
+
 async function main() {
   const electronPath = packagedExe || resolveElectronPath();
   const env = { ...process.env };
   env.RESKYDIVE_DATA_DIR = dataDir;
+  env.RESKYDIVE_USER_DATA_DIR = userDataDir;
   if (packagedExe && process.platform === 'win32') {
     env.RESKYDIVE_SHORTCUT_ROOT = path.join(outDir, 'shortcut-root');
   } else {
@@ -506,6 +693,41 @@ async function main() {
         6000,
       );
       check('real mouse click opens settings', true, '');
+      const settingsHome = await barEval(`(() => {
+        const rows = [...document.querySelectorAll('.rd-sheet .rd-row')];
+        const app = document.querySelector('.rd-app');
+        return {
+          count: rows.length,
+          titles: rows.map((r) => (r.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 20)),
+          setup: Boolean(document.querySelector('.rd-sheet .rd-setup')),
+          panel: app?.getAttribute('data-panel'),
+          page: app?.getAttribute('data-settings-page') || '',
+        };
+      })()`);
+      check(
+        'settings home has the 8 plain categories',
+        settingsHome.count >= 8 && settingsHome.titles.some((t) => t.includes('你的 AI')) && settingsHome.titles.some((t) => t.includes('历史记录')) && !settingsHome.setup,
+        JSON.stringify(settingsHome),
+      );
+      // Open "你的 AI": provider shortcuts + mask toggle, no legacy external-import UI.
+      await barEval(`(() => {
+        const row = [...document.querySelectorAll('.rd-sheet .rd-row')].find((r) => (r.textContent || '').includes('你的 AI'));
+        if (row) row.click();
+        return Boolean(row);
+      })()`);
+      await waitFor('AI settings page', async () => (await barEval("Boolean(document.querySelector('.rd-provider-btn'))")), 6000);
+      const aiPage = await barEval(`({
+        providers: [...document.querySelectorAll('.rd-provider-btn')].map((b) => (b.textContent || '').trim()),
+        hasMaskToggle: Boolean(document.querySelector('button[aria-label="显示 API Key"], button[aria-label="隐藏 API Key"]')),
+        hasImport: document.body.innerText.includes('MiniSkydive') || document.body.innerText.includes('自动导入'),
+      })`);
+      check(
+        'AI settings offers providers and a key mask toggle',
+        aiPage.providers.length >= 5 && aiPage.hasMaskToggle && !aiPage.hasImport,
+        JSON.stringify(aiPage),
+      );
+      await barEval(`(() => { const b = document.querySelector('button[aria-label="返回"]'); if (b) b.click(); return Boolean(b); })()`);
+      await waitFor('settings home again', async () => (await barEval("document.querySelector('.rd-sheet-title')?.textContent === '设置'")), 5000);
       await bar.screenshot(path.join(outDir, 'fake-bar-settings.png'));
       await nativeClickSelector(bar, 'button[aria-label="收起设置"]');
       await waitFor(
@@ -616,8 +838,6 @@ async function main() {
       check('history detail actions', Boolean(detail?.actions?.length) && detail.actions.some((a) => String(a.command || a.verb || '').trim().startsWith('click')), `actions=${detail?.actions?.length} messages=${detail?.messages?.length}`);
     } else {
       // --- real LLM mode ------------------------------------------------------
-      // The backend auto-imports the local MiniSkydive token/settings on first
-      // boot, so only request an explicit import when no key is configured yet.
       const cfg0 = await waitFor(
         'config loaded',
         async () => {
@@ -626,20 +846,11 @@ async function main() {
         },
         15000,
       ).catch(() => null);
-      if (cfg0?.llm?.apiKeySet) {
-        check('local config auto-imported', true, `model=${cfg0.llm.model} baseUrl=${cfg0.llm.baseUrl}`);
-      } else {
-        await barEval('window.reskydive.importExternal()');
-        const imported = await waitFor(
-          'import result',
-          async () => {
-            const r = await barEval('window.__e2e.importResult');
-            return r || null;
-          },
-          15000,
-        );
-        check('import local MiniSkydive config', imported.ok, `${imported.message} imported=${(imported.imported || []).join(',')}`);
-      }
+      check(
+        'real mode LLM configured',
+        Boolean(cfg0?.llm?.apiKeySet),
+        cfg0 ? `model=${cfg0.llm.model} baseUrl=${cfg0.llm.baseUrl}` : 'no API key — set RESKYDIVE_LLM_API_KEY or configure the app first',
+      );
       await barEval('window.reskydive.testLlm()');
       const tested = await waitFor(
         'test_llm result',
@@ -751,6 +962,10 @@ async function main() {
       }
     }
     check('backend stopped', portClosed, `port=${backendPort ?? 'n/a'}`);
+
+    if (mode === 'fake') {
+      await runOnboardingFlow();
+    }
   } finally {
     try {
       bar?.close();

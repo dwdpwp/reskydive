@@ -43,8 +43,8 @@ DEFAULT_CAPTION_TTL = 6000
 
 OVERLAY_VERBS = {"pen", "marker", "label", "caption", "clear"}
 SHAPE_VERBS = {"circle", "ellipse"}
-TEXT_VERBS = {"say", "done", "escalate", "ask", "type", "open_app", "open_url", "run_bash", "recall_history", "remember", "recall", "watch"}
-NOARG_VERBS = {"noop", "unwatch", "clear"}
+TEXT_VERBS = {"say", "done", "escalate", "ask", "type", "open_app", "open_url", "run_bash", "recall_history", "remember", "recall"}
+NOARG_VERBS = {"noop", "clear"}
 UI_ACTION_VERBS = {
     "open_app",
     "open_url",
@@ -60,7 +60,7 @@ UI_ACTION_VERBS = {
     "wait",
     "stroke",
 }
-PLANNER_TOOL_VERBS = {"run_bash", "recall_history", "remember", "recall", "watch", "unwatch"}
+PLANNER_TOOL_VERBS = {"run_bash", "recall_history", "remember", "recall"}
 ALL_VERBS = UI_ACTION_VERBS | OVERLAY_VERBS | SHAPE_VERBS | TEXT_VERBS | NOARG_VERBS | {"click", "double_click", "right_click", "move", "scroll", "press", "hotkey", "wait", "drag"}
 
 MAX_BASH_OUTPUT = 4000
@@ -461,9 +461,9 @@ def _parse_verb(verb: str, rest: str, line_no: int, raw: str) -> ParsedAction | 
         return _parse_label(rest, line_no, raw)
     if verb == "caption":
         return _parse_caption(rest, line_no, raw)
-    if verb in ("clear", "noop", "unwatch"):
+    if verb in ("clear", "noop"):
         return ParsedAction(verb=verb, args={}, raw=raw, line_no=line_no)
-    if verb in ("say", "done", "escalate", "ask", "type", "open_app", "open_url", "run_bash", "recall_history", "remember", "recall", "watch"):
+    if verb in ("say", "done", "escalate", "ask", "type", "open_app", "open_url", "run_bash", "recall_history", "remember", "recall"):
         text = _parse_text_arg(rest)
         if text is None:
             return None

@@ -427,44 +427,6 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.h.history.list_history()[0]["status"], "failed")
         self.assertEqual(self.h.input.calls, [])
 
-    async def test_watch_and_unwatch_tool_commands(self):
-        script = {
-            "fast": ['watch "桌面出现错误弹窗"', 'done "已开启监控"', "unwatch", 'done "已取消"'],
-            "slow": [DONE_SLOW, DONE_SLOW],
-        }
-        agent = await self.boot(script)
-        prompts: list[tuple[str, list[dict]]] = []
-        orig = self.h.fake.next_response
-
-        def spy(messages, label):
-            prompts.append((label, [dict(m) for m in messages]))
-            return orig(messages, label)
-
-        self.h.fake.next_response = spy  # type: ignore[method-assign]
-        agent.enqueue_user_text("盯着屏幕")
-        self.assertTrue(await agent.wait_idle(10))
-        await asyncio.sleep(0.05)
-        self.assertEqual(agent.watch_condition, "桌面出现错误弹窗")
-        fast_prompts = [p for label, p in prompts if label == "fast"]
-        self.assertGreaterEqual(len(fast_prompts), 2)
-        step2_text = "\n".join(str(m.get("content", "")) for m in fast_prompts[1])
-        self.assertIn("Watch condition set: 桌面出现错误弹窗", step2_text)
-        self.assertIn("proactive monitoring is currently disabled", step2_text)
-        asst = [e["text"] for e in self.h.events if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]]
-        self.assertEqual(asst, ["已开启监控"])
-
-        agent.enqueue_user_text("取消监控")
-        self.assertTrue(await agent.wait_idle(10))
-        await asyncio.sleep(0.05)
-        self.assertEqual(agent.watch_condition, "")
-        fast_prompts = [p for label, p in prompts if label == "fast"]
-        self.assertGreaterEqual(len(fast_prompts), 4)
-        turn2_step2_text = "\n".join(str(m.get("content", "")) for m in fast_prompts[3])
-        self.assertIn("Watch condition cleared.", turn2_step2_text)
-        asst = [e["text"] for e in self.h.events if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]]
-        self.assertEqual(asst, ["已开启监控", "已取消"])
-        self.assertEqual(len(self.h.history.list_history()), 2)
-
     async def test_locked_state_locks_and_auto_unlocks_on_user_text(self):
         script = {"fast": ['done "完成"'], "slow": [DONE_SLOW]}
         agent = await self.boot(script)
@@ -505,39 +467,6 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         agent.enqueue_user_text("正常任务")
         self.assertTrue(await agent.wait_idle(10))
         self.assertEqual(self.h.history.list_history()[0]["status"], "done")
-
-    async def test_proactive_watch_notifies_and_clears_condition(self):
-        script = {
-            "fast": ['done "完成"'],
-            "slow": [DONE_SLOW],
-            "watch": ['{"notify": true, "say": "弹窗出现了"}'],
-        }
-        screen = SyntheticScreen()
-        agent = await self.boot(script, brain={"proactiveWatch": True, "watchIntervalS": 1}, screen=screen)
-        await agent._handle_tool("watch", {"condition": "屏幕出现错误弹窗"})
-        self.assertEqual(agent.watch_condition, "屏幕出现错误弹窗")
-        # first tick only records the baseline
-        await agent._proactive_tick(force=True)
-        self.assertEqual(agent.watch_condition, "屏幕出现错误弹窗")
-        self.assertEqual(screen.preview_count, 1)
-        # big change between successive previews -> single-shot notify
-        screen.watch_alternate = True
-        await agent._proactive_tick(force=True)
-        await asyncio.sleep(0.05)
-        self.assertTrue(any(c["label"] == "watch" for c in self.h.fake.calls), self.h.fake.calls)
-        asst = [e["text"] for e in self.h.events if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]]
-        self.assertIn("弹窗出现了", asst)
-        notices = [e["message"] for e in self.h.events if e["type"] == "notice"]
-        self.assertTrue(any("监控条件已触发：屏幕出现错误弹窗" in n for n in notices), notices)
-        self.assertEqual(agent.watch_condition, "")
-        self.assertEqual(agent.state, "idle")
-
-    async def test_proactive_watch_disabled_does_not_check(self):
-        screen = SyntheticScreen()
-        agent = await self.boot({"fast": [], "slow": [], "watch": []}, screen=screen)
-        await agent._handle_tool("watch", {"condition": "出现弹窗"})
-        await agent._proactive_tick(force=True)
-        self.assertEqual(screen.preview_count, 0)
 
     async def test_screen_capture_failure_fails_turn(self):
         screen = SyntheticScreen()
