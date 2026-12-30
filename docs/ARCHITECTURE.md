@@ -12,7 +12,7 @@ Reskydive 是一个 **Skydive 风格**的 Windows 语音桌面代理：用户直
 ## 1. 进程与窗口
 
 - **Electron 主进程**（`electron/main.ts`）：单实例锁；启动/守护 Python brain（`reskydive-brain.exe` 打包版，或 `python -m app.server` 开发版）；通过 loopback WebSocket 连接 brain；托盘；全局快捷键 `Alt+Space` 切换浮条；把 brain 事件转发给浮条和 overlay。
-- **引导窗口 onboarding**（`#/onboarding`）：首次启动或版本升级后（userData/settings.json 中 `onboardingDone` 为 false 或 `onboardingVersion` ≠ 当前版本）时打开独立 640×620 圆角窗口，6 步：欢迎 → 连接你的 AI → 语音 → 快捷键 → 安全说明 → 全部就绪。填写 Base URL / 模型 / API Key 与平台快捷入口，可「测试连接」；完成后写回 userData/settings 与后端 config（`completeOnboarding`）。设置 → 更多 →「重新进入首次启动引导」可随时重放（预填当前配置，完成后或关闭窗口回到设置页）；必填的首次 / 升级引导未完成时关闭窗口则退出应用。
+- **引导窗口 onboarding**（`#/onboarding`）：首次启动或版本升级后（userData/settings.json 中 `onboardingDone` 为 false 或 `onboardingVersion` ≠ 当前版本）时打开独立 640×620 圆角窗口，6 步：欢迎 → 请连接你的 AI 模型 → 语音 → 快捷键设置 → 安全保障 → 全部就绪。接口地址 / 模型 / API Key 默认留空、不预填当前配置，输入框支持鼠标选区与右键编辑菜单（撤销 / 重做 / 剪切 / 复制 / 粘贴 / 全选）；也可点平台快捷入口并「测试连接」；完成后写回 userData/settings 与后端 config（`completeOnboarding`）。设置 → 更多 →「重新进入首次启动引导」可随时重放（表单同样默认留空，完成后或关闭窗口回到设置页）；必填的首次 / 升级引导未完成时关闭窗口则退出应用。
 - **浮条窗口 bar**（`#/`）：无边框透明窗口，置顶、**在任务栏显示图标与窗口**；收起态是一条 ~400×64 的玻璃药丸（顶部居中、可拖动）；展开后在同一窗口向下长出玻璃 sheet（最大高 660），用于回复、设置、历史、审批。窗口尺寸变化通过 `ui:resize` IPC 通知主进程调整（窗口高度=内容高度，宽度 400 固定，位置左上角保持屏幕顶部居中）。浮条上的电源按钮、关闭窗口、`Alt+F4` 都会真正退出应用。
 - **覆盖层窗口 overlay**（`#/overlay`）：透明全屏、置顶、不可聚焦、鼠标穿透（`setIgnoreMouseEvents(true, {forward:true})`）；`setContentProtection(true)`（WDA_EXCLUDEFROMCAPTURE，不被截图）；始终不抢焦点。Canvas 2D 绘制 pen/marker/circle/ellipse/label/caption/AI 光标/点击涟漪。**overlay 永远只用于显示，不接收指针。**
 - **托盘**：左键显示/隐藏浮条；右键菜单「显示 Reskydive / 打开设置 / 打开历史记录 / 打开项目主页 / 退出 Reskydive」。
@@ -43,7 +43,7 @@ JSON 文本帧。所有时间戳 `ts` 为毫秒。
 
 连接建立后立即发 `hello`：
 ```json
-{"type":"hello","service":"reskydive-brain","version":"0.4.2","pid":123,"time":0,
+{"type":"hello","service":"reskydive-brain","version":"0.4.3","pid":123,"time":0,
  "state":"idle","config":{...},"voice":{"enabled":true,"asrReady":false,"error":null},
  "platform":"win32","shortcut":"Alt+Space"}
 ```
@@ -148,9 +148,9 @@ stroke X1 Y1 X2 Y2 X3 Y3 ...              # 应用内鼠标拖拽（无 color=�
   - `快捷键`：`显示 / 隐藏浮条` 当前快捷键（被占用时额外显示 `原快捷键`），底部保留 Esc 说明。
   - `记忆`：`Reskydive 记住的事` 说明 + 最近 5 条记忆（可逐条删除）+ `清空记忆`（清空后不可恢复）。
   - `历史记录` → 历史列表：条目显示标题/时间/状态（✓/⚠），点击看详情（消息+动作），`返回`、`清空历史`。
-  - `更多`：`打开数据目录`、`项目主页`、`重新进入首次启动引导`、`退出 Reskydive`、版本 `0.4.2`。
+  - `更多`：`打开数据目录`、`项目主页`、`重新进入首次启动引导`、`退出 Reskydive`、版本 `0.4.3`。
 - 首次启动（以及每个新版本首次启动）：先打开 6 步引导窗口（`#/onboarding`）；完成后打开浮条。未完成时关闭引导窗口即退出应用，不残留进程。引导页的 API Key 掩码/显示切换、测试连接与保存持久化到后端 config 与 userData settings（`onboardingDone` + `onboardingVersion` = 当前版本）；版本不一致时重新展示引导。
-- 重新进入引导：设置 → 更多 → `重新进入首次启动引导` 隐藏浮条并打开 `#/onboarding`（预填当前配置）；完成后或关闭窗口回到设置页。引导页底部左侧在步骤 1 之后显示 `返回` 按钮（与右侧 `继续` 同样式），步骤 1 不显示；点击返回上一步并保留已填内容，返回后需重新测试连接。
+- 重新进入引导：设置 → 更多 → `重新进入首次启动引导` 隐藏浮条并打开 `#/onboarding`（表单默认留空，不预填当前配置）；完成后或关闭窗口回到设置页。引导页底部左侧在步骤 1 之后显示 `返回` 按钮（与右侧 `继续` 同样式），步骤 1 不显示；点击返回上一步并保留已填内容，返回后需重新测试连接。引导页三个输入框支持鼠标选区，右键弹出撤销 / 重做 / 剪切 / 复制 / 粘贴 / 全选菜单（仅引导窗口启用，不改动浮条输入框）。
 - 托盘、窗口标题、所有提示/错误/状态文本均为中文。
 - 主题：`auto`（默认，跟随 `prefers-color-scheme`）、`dark` 与 `light`（浅色玻璃，白/淡蓝）。后端 `appearance.theme` 改变时主进程通知 renderer。
 

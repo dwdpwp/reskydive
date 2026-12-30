@@ -28,9 +28,9 @@ const TOTAL_STEPS = 6;
 
 const STEP_TITLES = [
   '欢迎使用 Reskydive',
-  '连接你的 AI 模型',
+  '请连接你的 AI 模型',
   '让我听见你',
-  '随时叫我',
+  '快捷键设置',
   '安全保障',
   '一切就绪',
 ] as const;
@@ -70,8 +70,6 @@ export default function Onboarding() {
         setBackend(boot.backend);
         const cfg = boot.config;
         if (cfg) {
-          setBaseUrl(cfg.llm.baseUrl);
-          setModel(cfg.llm.model);
           setApiKeySaved(cfg.llm.apiKeySet);
           setVoiceEnabled(cfg.voice.enabled);
         }
@@ -89,10 +87,6 @@ export default function Onboarding() {
     offs.push(api.onConfig((e) => {
       if (e.config) {
         setApiKeySaved(e.config.llm.apiKeySet);
-        // Never clobber text the user already typed (the backend's first
-        // config event can arrive a moment after they start filling the form).
-        setBaseUrl((prev) => prev || e.config.llm.baseUrl);
-        setModel((prev) => prev || e.config.llm.model);
       }
     }));
     offs.push(api.onError((e) => {
@@ -197,20 +191,20 @@ export default function Onboarding() {
   const welcomeStep = (
     <>
       <h1>你好，我是 Reskydive</h1>
-      <p className="rd-onb-lead">说句话，我帮你在电脑上把事办好。</p>
       <div className="rd-onb-hero">
         <img src={appIconUrl} alt="" className="rd-onb-hero-icon" />
       </div>
+      <p className="rd-onb-question">我能为你做些什么？</p>
       <div className="rd-onb-pillars">
         <div className="rd-onb-pillar">
           <IconSparkles size={18} />
           <b>看见屏幕</b>
-          <span>实时看懂你正在做什么</span>
+          <span>实时理解用户行为</span>
         </div>
         <div className="rd-onb-pillar">
           <IconMic size={18} />
-          <b>听懂你</b>
-          <span>直接说话，也可以打字</span>
+          <b>理解指令</b>
+          <span>支持语音输入与打字</span>
         </div>
         <div className="rd-onb-pillar">
           <IconKeyboard size={18} />
@@ -365,7 +359,7 @@ export default function Onboarding() {
                 </span>
                 <div className="rd-onb-mic-text">
                   <b>{voiceEnabled ? '语音已开启' : '语音已关闭'}</b>
-                  <span>离线语音识别，录音只在本机处理</span>
+                  <span>使用离线语音识别，仅在本机处理录音</span>
                 </div>
                 <button
                   type="button"
@@ -419,26 +413,26 @@ export default function Onboarding() {
           {step === 4 ? (
             <>
               <h1>{STEP_TITLES[4]}</h1>
-              <div className="rd-onb-cards">
+              <div className="rd-onb-cards rd-onb-cards--safety">
+                <div className="rd-onb-card-row">
+                  <IconSparkles size={16} />
+                  <div>
+                    <b>可随时暂停运行</b>
+                    <span>点击Esc或停止可立即中断任务，长期无操作会自动关闭</span>
+                  </div>
+                </div>
                 <div className="rd-onb-card-row">
                   <IconShield size={16} />
                   <div>
-                    <b>敏感操作先确认</b>
-                    <span>点击、输入、发送之前会弹出确认卡片，你可以随时拒绝。</span>
+                    <b>敏感操作前先确认</b>
+                    <span>支付，删除文件等敏感操作前会先向用户确认</span>
                   </div>
                 </div>
                 <div className="rd-onb-card-row">
                   <IconEyeOff size={16} />
                   <div>
-                    <b>截图只发给你配置的模型</b>
-                    <span>画面只会发往你填写的接口，不会存到别处。</span>
-                  </div>
-                </div>
-                <div className="rd-onb-card-row">
-                  <IconSparkles size={16} />
-                  <div>
-                    <b>随时可以停下</b>
-                    <span>按 Esc 或点停止，任务立刻中断；10 分钟无操作会自动上锁。</span>
+                    <b>屏幕内容仅提供给配置模型</b>
+                    <span>屏幕内容截图只发给用户填写的API接口文档</span>
                   </div>
                 </div>
               </div>
@@ -466,7 +460,7 @@ export default function Onboarding() {
                   <b>Alt + 空格</b>
                 </div>
               </div>
-              <p className="rd-onb-note">之后可以在浮条右上角的齿轮里修改所有设置。</p>
+              <p className="rd-onb-note">用户之后可在浮条右上角的齿轮中修改所有设置</p>
             </>
           ) : null}
         </section>

@@ -2,7 +2,7 @@
 
 Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬浮一条玻璃质感的语音条，**你说一句话，它看着屏幕、移动光标、点击、输入、画标注，把电脑上的事替你做掉**。模型、语音、记忆与历史全部在你的本机进程里运行，界面只有一条浮条，没有侧边栏和聊天窗口。
 
-当前版本：**v0.4.2**（语音优先电脑操作代理；在 v0.4.1 基础上新增设置内“重新进入首次启动引导”入口与引导页左下角“返回”按钮，其余保持不变）
+当前版本：**v0.4.3**（语音优先电脑操作代理；在 v0.4.2 基础上仅调整首次启动引导页的文案、空白输入框与鼠标编辑菜单等指定细节，其余保持不变）
 
 ## 它是什么
 
@@ -40,7 +40,7 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 ## 功能特性
 
 ### 首次启动引导
-- 首次双击 `Reskydive.exe`（以及每个新版本首次启动）打开 640×620 独立引导窗口（6 步）：欢迎 → 连接你的 AI 模型 → 语音 → 快捷键 → 安全保障 → 全部就绪；深蓝玻璃卡片 + 星点渐变 + 三层山脊背景，顶部步骤进度条，每步淡入上浮过渡；完成状态按版本记录，版本升级后会再次展示引导
+- 首次双击 `Reskydive.exe`（以及每个新版本首次启动）打开 640×620 独立引导窗口（6 步）：欢迎 → 连接你的 AI 模型 → 语音 → 快捷键设置 → 安全保障 → 全部就绪；深蓝玻璃卡片 + 星点渐变 + 三层山脊背景，顶部步骤进度条，每步淡入上浮过渡；第二步接口地址 / 模型 / API Key 默认留空、不预填任何内容，输入框支持鼠标选区和右键撤销 / 重做 / 剪切 / 复制 / 粘贴 / 全选；完成状态按版本记录，版本升级后会再次展示引导
 - 引导页与设置页的模型入口使用各平台官方图标（OpenAI、Gemini 星芒、Claude、DeepSeek 鲸鱼、Kimi、Qwen、GLM、OpenCode、OpenRouter、TrustedRouter），只显示模型名；点击前往对应平台获取 API Key，填写接口地址、模型名和 API Key 后可一键「测试连接」
 - 完成引导时保存 AI 与语音配置，自动打开浮条；未完成引导关闭窗口即退出应用，不会留下后台残留进程
 
@@ -94,10 +94,10 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 
 ## 下载与安装
 
-当前 **v0.4.2** 已在本机构建（按作者要求，最终版在评审通过后再上传 GitHub Release）：
+当前 **v0.4.3** 已在本机构建（按作者要求，最终版在评审通过后再上传 GitHub Release）：
 
-- 安装版：`release/Reskydive-Setup-0.4.2-x64.exe`
-- 免安装版：`release/Reskydive-0.4.2-win-x64.zip`
+- 安装版：`release/Reskydive-Setup-0.4.3-x64.exe`
+- 免安装版：`release/Reskydive-0.4.3-win-x64.zip`
 - 源码：`git clone https://github.com/dwdpwp/reskydive.git`
 
 更早版本（v0.3.0 / v0.2.1）仍可从 GitHub Releases 获取：
@@ -105,6 +105,15 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 - 安装版：[Reskydive-Setup-0.3.0-x64.exe](https://github.com/dwdpwp/reskydive/releases/download/v0.3.0/Reskydive-Setup-0.3.0-x64.exe) / [Reskydive-Setup-0.2.1-x64.exe](https://github.com/dwdpwp/reskydive/releases/download/v0.2.1/Reskydive-Setup-0.2.1-x64.exe)
 - 免安装版：[Reskydive-0.3.0-win-x64.zip](https://github.com/dwdpwp/reskydive/releases/download/v0.3.0/Reskydive-0.3.0-win-x64.zip) / [Reskydive-0.2.1-win-x64.zip](https://github.com/dwdpwp/reskydive/releases/download/v0.2.1/Reskydive-0.2.1-win-x64.zip)
 - 发布说明：<https://github.com/dwdpwp/reskydive/releases>
+
+**v0.4.3 更新**
+
+- 欢迎页：删除标题下小字；应用图标下新增「我能为你做些什么？」；「听懂你」改为「理解指令」，两张说明改为「实时理解用户行为」「支持语音输入与打字」
+- 连接页：标题改为「请连接你的 AI 模型」；接口地址 / 模型 / API Key 三个输入框默认留空、不预填任何内容；输入框支持鼠标选区与右键编辑菜单（撤销 / 重做 / 剪切 / 复制 / 粘贴 / 全选）
+- 语音页说明改为「使用离线语音识别，仅在本机处理录音」；快捷键页标题改为「快捷键设置」
+- 安全保障页：三张卡片间距加大，标题改为「可随时暂停运行」「敏感操作前先确认」「屏幕内容仅提供给配置模型」，说明文字与顺序按要求更新
+- 全部就绪页说明改为「用户之后可在浮条右上角的齿轮中修改所有设置」
+- 本版本只包含以上改动，其他界面、文案与行为均未改动
 
 **v0.4.2 更新**
 
@@ -167,7 +176,7 @@ pnpm run dev
 | `pnpm run smoke` | 自动冒烟：9 个界面状态（含首次引导）逐项校验服务连接与子进程清理，并生成 `docs/screenshots/` |
 | `pnpm run backend:setup` | 用 uv 创建 `backend/.venv` 并安装依赖 |
 | `pnpm run backend:bundle` | PyInstaller 打包本地大脑 → `backend/dist/reskydive-brain.exe` |
-| `pnpm run e2e` | 端到端测试（假模型脚本驱动，29 项断言：真实鼠标 / 键盘、设置分类、AI 设置、动作、审批、历史、退出、首次引导与升级后重放引导全流程） |
+| `pnpm run e2e` | 端到端测试（假模型脚本驱动，36 项断言：真实鼠标 / 键盘、设置分类、AI 设置、动作、审批、历史、退出、首次引导与升级后重放引导全流程） |
 | `pnpm run e2e:real` | 真实模型端到端测试（需已配置 API Key；约 20 秒，16 项断言） |
 | `pnpm run dist:zip` / `dist:installer` | 免安装 zip / NSIS 安装包 → `release/` |
 | `pnpm run dist:dir` | 目录版 → `release/win-unpacked/` |
@@ -191,8 +200,8 @@ pnpm exec electron-builder --win nsis zip
 
 | 文件 | 体积 | 说明 |
 | --- | --- | --- |
-| `Reskydive-Setup-0.4.2-x64.exe` | 约 183 MB | 安装版：可选安装目录，创建开始菜单 / 桌面快捷方式，带卸载器（未签名） |
-| `Reskydive-0.4.2-win-x64.zip` | 约 215 MB | 免安装版：解压即可运行 |
+| `Reskydive-Setup-0.4.3-x64.exe` | 约 183 MB | 安装版：可选安装目录，创建开始菜单 / 桌面快捷方式，带卸载器（未签名） |
+| `Reskydive-0.4.3-win-x64.zip` | 约 215 MB | 免安装版：解压即可运行 |
 | `win-unpacked/` | — | 未压缩目录版，调试用 |
 
 安装包与 zip 内置 `reskydive-brain.exe`（约 75 MB）与 `resources/models/silero_vad.onnx`；SenseVoice 识别模型按需下载，不随安装包分发。构建所用命令：
@@ -239,10 +248,10 @@ docs/               架构文档（ARCHITECTURE.md）与界面截图
 ## 开发与验证
 
 - `pnpm run typecheck`：类型检查通过
-- `pnpm run e2e`：假 LLM 脚本驱动，端到端验证真实鼠标点击聚焦输入框、真实键盘输入、设置命中与 8 个分类、AI 设置平台按钮与 Key 掩码、任务状态机 → 动作执行 → 审批 → 回复 → 历史 → 真实点击电源退出，以及独立进程的 6 步首次启动引导与升级后重放引导（29 项断言）
+- `pnpm run e2e`：假 LLM 脚本驱动，端到端验证真实鼠标点击聚焦输入框、真实键盘输入、设置命中与 8 个分类、AI 设置平台按钮与 Key 掩码、任务状态机 → 动作执行 → 审批 → 回复 → 历史 → 真实点击电源退出，以及独立进程的 6 步首次启动引导与升级后重放引导（36 项断言）
 - `pnpm run e2e:real`：真实 `deepseek-v4.1-flash` 网关端到端，实测完成「在屏幕上画一颗红色爱心」：2 步完成，叠加层输出红色爱心，模型回复「已按要求在屏幕上用红色标注画出一个爱心，没有点击或输入任何内容。」（16 项断言；回复措辞由模型生成，每次可能略有不同）
 - 驱动打包产物：`E2E_EXE="C:/path/Reskydive.exe" node scripts/e2e.mjs --mode real`（或 `--mode fake`），实际验证打包后的 `resources/brain/reskydive-brain.exe`、`silero_vad.onnx`、UI 全链路，以及 `RESKYDIVE_SHORTCUT_ROOT` 下自动写入的桌面 / 开始菜单快捷方式指向当前 exe
-- 已实测（v0.4.2）：开发模式 fake 29/29（含升级后重放引导断言）、real 16/16；smoke 9/9；设置重进引导 / 引导返回按钮专项检查 11/11（开发模式与安装版各一遍）；打包目录版 fake 31/31、real 18/18；发布 zip 解压后 fake 31/31；安装包静默安装后 fake 31/31，桌面 / 开始菜单快捷方式正确指向安装目录中的 exe，卸载后快捷方式与安装目录已清理；后端单测 69/69
+- 已实测（v0.4.3）：开发模式 fake 36/36（含引导页新版文案、空白输入框、升级后重放引导断言）、real 16/16；smoke 9/9；打包目录版 fake 38/38、real 18/18；发布 zip 解压到正常目录后 fake 38/38；安装包静默安装后 fake 38/38，桌面 / 开始菜单快捷方式正确指向安装目录中的 exe，卸载后快捷方式与安装目录已清理；后端单测 69/69；引导页输入框鼠标选区 / 右键菜单（复制、剪切、粘贴、撤销）经原生输入验证通过
 - 单元测试：69 项后端测试全过（解析器、执行器、审批规则、语音分句、历史清理、服务协议等）
 
 ## 已知限制

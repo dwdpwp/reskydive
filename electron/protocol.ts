@@ -7,7 +7,7 @@
  */
 
 export const BRAND_NAME = 'Reskydive';
-export const PRODUCT_VERSION = '0.4.2';
+export const PRODUCT_VERSION = '0.4.3';
 export const GITHUB_URL = 'https://github.com/dwdpwp/reskydive';
 
 /* ------------------------------------------------------------------ */

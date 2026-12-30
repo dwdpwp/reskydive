@@ -399,6 +399,15 @@ async function runOnboardingFlow(replay = false) {
       ),
       'utf8',
     );
+    writeFileSync(
+      path.join(onbData, 'config.json'),
+      JSON.stringify(
+        { llm: { baseUrl: 'https://previous.invalid/v1', model: 'previous-model', apiKey: 'previous-key' } },
+        null,
+        2,
+      ),
+      'utf8',
+    );
   }
   const electronPath = packagedExe || resolveElectronPath();
   const env = {
@@ -463,12 +472,38 @@ async function runOnboardingFlow(replay = false) {
     if (replay) {
       const versionText = await ev("document.querySelector('.rd-onb-version')?.textContent || ''");
       check('onboarding replay shows current version', versionText.includes(appVersion), `version=${versionText}`);
+      await clickPrimary('继续');
+      await waitFor('provider step on upgrade', async () => ev("document.querySelectorAll('.rd-onb-input').length === 3"), 8000);
+      await waitFor(
+        'onboarding backend connected on upgrade',
+        async () => ev("window.reskydive.bootstrap().then((b) => b.backend && b.backend.state === 'connected')"),
+        45000,
+      );
+      await sleep(800);
+      const replayInputs = await ev("JSON.stringify([...document.querySelectorAll('.rd-onb-input')].map((el) => el.value))");
+      check('onboarding AI inputs start empty even with saved config', replayInputs === '["","",""]', replayInputs);
       await ev("document.querySelector('.rd-onb-close')?.click()");
       await sleep(500);
       return;
     }
+    const welcomeCopy = await ev("document.body.innerText");
+    check(
+      'onboarding welcome copy matches requirements',
+      welcomeCopy.includes('我能为你做些什么？') &&
+        !welcomeCopy.includes('说句话，我帮你在电脑上把事办好。') &&
+        welcomeCopy.includes('理解指令') &&
+        welcomeCopy.includes('实时理解用户行为') &&
+        welcomeCopy.includes('支持语音输入与打字'),
+      welcomeCopy,
+    );
     await clickPrimary('继续');
     await waitFor('provider step', async () => ev("document.querySelectorAll('.rd-onb-input').length === 3"), 8000);
+    check(
+      'onboarding AI provider title and empty inputs',
+      (await ev("document.body.innerText.includes('请连接你的 AI 模型')")) &&
+        (await ev("JSON.stringify([...document.querySelectorAll('.rd-onb-input')].map((el) => el.value))")) === '["","",""]',
+      await ev("JSON.stringify([...document.querySelectorAll('.rd-onb-input')].map((el) => el.value))"),
+    );
     check(
       'onboarding lists provider shortcuts',
       await ev("document.querySelectorAll('.rd-onb-provider').length >= 5"),
@@ -496,12 +531,43 @@ async function runOnboardingFlow(replay = false) {
     check('onboarding test connection works', true, '');
     await clickPrimary('继续');
     await waitFor('voice step', async () => ev("Boolean(document.querySelector('.rd-onb-switch'))"), 8000);
+    check(
+      'onboarding voice copy updated',
+      await ev("document.body.innerText.includes('使用离线语音识别，仅在本机处理录音')"),
+      '',
+    );
     await clickPrimary('继续');
-    await waitFor('shortcut step', async () => ev("document.body.innerText.includes('Alt + 空格') && document.body.innerText.includes('托盘图标')"), 8000);
+    await waitFor('shortcut step', async () => ev("document.body.innerText.includes('Alt + 空格') && document.body.innerText.includes('托盘图标') && document.body.innerText.includes('快捷键设置')"), 8000);
     await clickPrimary('继续');
-    await waitFor('security step', async () => ev("document.body.innerText.includes('敏感操作先确认')"), 8000);
+    await waitFor('security step', async () => ev("document.body.innerText.includes('敏感操作前先确认') && document.body.innerText.includes('可随时暂停运行')"), 8000);
+    const safety = JSON.parse(
+      await ev(`(() => {
+        const rows = [...document.querySelectorAll('.rd-onb-cards--safety .rd-onb-card-row')];
+        const rects = rows.map((r) => r.getBoundingClientRect());
+        return JSON.stringify({
+          rows: rows.map((r) => ({ title: r.querySelector('b')?.textContent || '', text: r.querySelector('span')?.textContent || '' })),
+          gaps: rects.slice(1).map((r, i) => Math.round(r.top - rects[i].bottom)),
+        });
+      })()`),
+    );
+    check(
+      'onboarding safety copy and order match requirements',
+      JSON.stringify(safety.rows) ===
+        JSON.stringify([
+          { title: '可随时暂停运行', text: '点击Esc或停止可立即中断任务，长期无操作会自动关闭' },
+          { title: '敏感操作前先确认', text: '支付，删除文件等敏感操作前会先向用户确认' },
+          { title: '屏幕内容仅提供给配置模型', text: '屏幕内容截图只发给用户填写的API接口文档' },
+        ]),
+      JSON.stringify(safety.rows),
+    );
+    check('onboarding safety cards use wider spacing', safety.gaps.length === 2 && safety.gaps.every((gap) => gap >= 18), JSON.stringify(safety.gaps));
     await clickPrimary('继续');
     await waitFor('ready step', async () => ev("Boolean(document.querySelector('.rd-onb-ready'))"), 8000);
+    check(
+      'onboarding ready note updated',
+      await ev("document.body.innerText.includes('用户之后可在浮条右上角的齿轮中修改所有设置')"),
+      '',
+    );
     // Clicking this button closes the onboarding window; the CDP reply can be
     // lost with the window, so completion is verified from settings.json below.
     await Promise.race([clickPrimary('开始使用').catch(() => {}), sleep(2000)]);
