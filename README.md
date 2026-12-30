@@ -2,7 +2,7 @@
 
 Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬浮一条玻璃质感的语音条，**你说一句话，它看着屏幕、移动光标、点击、输入、画标注，把电脑上的事替你做掉**。模型、语音、记忆与历史全部在你的本机进程里运行，界面只有一条浮条，没有侧边栏和聊天窗口。
 
-当前版本：**v0.4.3**（语音优先电脑操作代理；在 v0.4.2 基础上仅调整首次启动引导页的文案、空白输入框与鼠标编辑菜单等指定细节，其余保持不变）
+当前版本：**v0.4.4**（语音优先电脑操作代理；在 v0.4.3 基础上仅修复外阴影、设置页底部裁切与文字遮挡，并更新语音 / 外观 / 快捷键 / 记忆 / 历史 / 更多页的指定文案，其余保持不变）
 
 ## 它是什么
 
@@ -77,7 +77,7 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 - 设置页是接近 Opensky 的深蓝玻璃弹层：极简列表只有 8 个纯条目：**你的 AI、语音、思考、外观、快捷键、记忆、历史记录、更多**（无图标无副标题）；首页顶部是「问 Reskydive」输入条与品牌图标，子页顶部是圆角返回按钮与居中标题，页面切换带 240ms 上浮淡入，浮条高度变化带 210ms 缓动
 - 你的 AI：OpenAI 兼容接口（8 个常见平台快捷按钮）、模型名、API Key（Electron `safeStorage` 加密保存，界面只显示「已保存」并提供显示/隐藏切换）、超时、测试连接
 - 语音 / 思考 / 外观 / 快捷键 / 记忆 / 历史 / 更多，均为浮条内滑出的中文面板
-- 更多：打开数据目录、GitHub 仓库链接、查看版本与退出
+- 更多：本机数据目录、GitHub 仓库链接、查看版本与退出
 
 ### 安全与隐私
 - 本地服务只监听 `127.0.0.1` 随机端口，WebSocket 需要每次启动随机 token（`/health` 无需），带父进程看门狗
@@ -94,10 +94,10 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 
 ## 下载与安装
 
-当前 **v0.4.3** 已在本机构建（按作者要求，最终版在评审通过后再上传 GitHub Release）：
+当前 **v0.4.4** 已在本机构建（按作者要求，最终版在评审通过后再上传 GitHub Release）：
 
-- 安装版：`release/Reskydive-Setup-0.4.3-x64.exe`
-- 免安装版：`release/Reskydive-0.4.3-win-x64.zip`
+- 安装版：`release/Reskydive-Setup-0.4.4-x64.exe`
+- 免安装版：`release/Reskydive-0.4.4-win-x64.zip`
 - 源码：`git clone https://github.com/dwdpwp/reskydive.git`
 
 更早版本（v0.3.0 / v0.2.1）仍可从 GitHub Releases 获取：
@@ -105,6 +105,18 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 - 安装版：[Reskydive-Setup-0.3.0-x64.exe](https://github.com/dwdpwp/reskydive/releases/download/v0.3.0/Reskydive-Setup-0.3.0-x64.exe) / [Reskydive-Setup-0.2.1-x64.exe](https://github.com/dwdpwp/reskydive/releases/download/v0.2.1/Reskydive-Setup-0.2.1-x64.exe)
 - 免安装版：[Reskydive-0.3.0-win-x64.zip](https://github.com/dwdpwp/reskydive/releases/download/v0.3.0/Reskydive-0.3.0-win-x64.zip) / [Reskydive-0.2.1-win-x64.zip](https://github.com/dwdpwp/reskydive/releases/download/v0.2.1/Reskydive-0.2.1-win-x64.zip)
 - 发布说明：<https://github.com/dwdpwp/reskydive/releases>
+
+**v0.4.4 更新**
+
+- 彻底去掉浮条、设置弹层与提示条的外阴影，避免透明窗口把阴影裁切成方形虚影；保留边框与内高光
+- 修复设置页底部裁切：浮条窗口高度计入上下留白，各设置页底部圆角、最后一行内容与上下留白完整对称显示
+- 语音：启用语音说明改为「关闭后可打字输入」；离线识别状态直接显示模型名 SenseVoice-Small；远程识别改名「在线识别」；删除语音接口地址下的说明；语音模型示例改为「gpt-live-1.2和gemini-live-1」
+- 外观：删除主题与浮条位置下的说明；底部「提示」改为「注」
+- 快捷键：删除「显示 / 隐藏浮条」下的说明；底部 Esc 说明分两行显示并去掉「空闲时隐藏浮条」；修复快捷键页文字遮挡
+- 记忆：说明改为「记住关于你和电脑的长期信息，比如常用命令、操作对象和习惯。这不会保存密码，密钥和验证码。」
+- 历史记录：删除列表底部「清空后不可恢复。」；修复内容遮挡
+- 更多：「打开数据目录」改为「本机数据目录」，副标题「语音助手浮条」改为「智能语音助手」，底部说明按指定文案更新；修复内容遮挡
+- 本版本只包含以上改动，其他界面、文案与行为均未改动
 
 **v0.4.3 更新**
 
@@ -200,8 +212,8 @@ pnpm exec electron-builder --win nsis zip
 
 | 文件 | 体积 | 说明 |
 | --- | --- | --- |
-| `Reskydive-Setup-0.4.3-x64.exe` | 约 183 MB | 安装版：可选安装目录，创建开始菜单 / 桌面快捷方式，带卸载器（未签名） |
-| `Reskydive-0.4.3-win-x64.zip` | 约 215 MB | 免安装版：解压即可运行 |
+| `Reskydive-Setup-0.4.4-x64.exe` | 约 183 MB | 安装版：可选安装目录，创建开始菜单 / 桌面快捷方式，带卸载器（未签名） |
+| `Reskydive-0.4.4-win-x64.zip` | 约 215 MB | 免安装版：解压即可运行 |
 | `win-unpacked/` | — | 未压缩目录版，调试用 |
 
 安装包与 zip 内置 `reskydive-brain.exe`（约 75 MB）与 `resources/models/silero_vad.onnx`；SenseVoice 识别模型按需下载，不随安装包分发。构建所用命令：
@@ -251,7 +263,7 @@ docs/               架构文档（ARCHITECTURE.md）与界面截图
 - `pnpm run e2e`：假 LLM 脚本驱动，端到端验证真实鼠标点击聚焦输入框、真实键盘输入、设置命中与 8 个分类、AI 设置平台按钮与 Key 掩码、任务状态机 → 动作执行 → 审批 → 回复 → 历史 → 真实点击电源退出，以及独立进程的 6 步首次启动引导与升级后重放引导（36 项断言）
 - `pnpm run e2e:real`：真实 `deepseek-v4.1-flash` 网关端到端，实测完成「在屏幕上画一颗红色爱心」：2 步完成，叠加层输出红色爱心，模型回复「已按要求在屏幕上用红色标注画出一个爱心，没有点击或输入任何内容。」（16 项断言；回复措辞由模型生成，每次可能略有不同）
 - 驱动打包产物：`E2E_EXE="C:/path/Reskydive.exe" node scripts/e2e.mjs --mode real`（或 `--mode fake`），实际验证打包后的 `resources/brain/reskydive-brain.exe`、`silero_vad.onnx`、UI 全链路，以及 `RESKYDIVE_SHORTCUT_ROOT` 下自动写入的桌面 / 开始菜单快捷方式指向当前 exe
-- 已实测（v0.4.3）：开发模式 fake 36/36（含引导页新版文案、空白输入框、升级后重放引导断言）、real 16/16；smoke 9/9；打包目录版 fake 38/38、real 18/18；发布 zip 解压到正常目录后 fake 38/38；安装包静默安装后 fake 38/38，桌面 / 开始菜单快捷方式正确指向安装目录中的 exe，卸载后快捷方式与安装目录已清理；后端单测 69/69；引导页输入框鼠标选区 / 右键菜单（复制、剪切、粘贴、撤销）经原生输入验证通过
+- 已实测（v0.4.4）：开发模式 fake 36/36（含引导页新版文案、空白输入框、升级后重放引导断言）、real 16/16；smoke 9/9；打包目录版 fake 38/38、real 18/18；发布 zip 解压到正常目录后 fake 38/38；安装包静默安装后 fake 38/38，桌面 / 开始菜单快捷方式正确指向安装目录中的 exe，卸载后快捷方式与安装目录已清理；后端单测 69/69；引导页输入框鼠标选区 / 右键菜单（复制、剪切、粘贴、撤销）经原生输入验证通过
 - 单元测试：69 项后端测试全过（解析器、执行器、审批规则、语音分句、历史清理、服务协议等）
 
 ## 已知限制

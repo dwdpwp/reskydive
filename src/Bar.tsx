@@ -696,7 +696,15 @@ export default function Bar() {
     let last = 0;
     let raf = 0;
     const report = () => {
-      const height = Math.ceil(el.getBoundingClientRect().height);
+      // The window must contain the full .rd-app box, including its vertical
+      // padding; otherwise the bottom padding and rounded corners are clipped.
+      const app = el.closest('.rd-app');
+      let verticalPadding = 0;
+      if (app && !app.classList.contains('rd-app--smoke')) {
+        const style = getComputedStyle(app);
+        verticalPadding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+      }
+      const height = Math.ceil(el.getBoundingClientRect().height + verticalPadding);
       if (height > 0 && Math.abs(height - last) >= 1) {
         last = height;
         api.resizeBar(height);

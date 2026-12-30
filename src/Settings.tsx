@@ -89,7 +89,9 @@ export interface SettingsProps {
   onToggleVoice: () => void;
 }
 
-function voiceStatusInfo(voice: VoiceEvent): { status: string; detail: string } {
+const LOCAL_ASR_MODEL = 'SenseVoice-Small';
+
+function voiceStatusInfo(voice: VoiceEvent, mode: VoiceMode): { status: string; detail: string } {
   if (!voice.enabled) return { status: 'off', detail: '语音功能已关闭' };
   if (voice.error) return { status: 'error', detail: voice.error };
   if (voice.downloading) {
@@ -98,8 +100,11 @@ function voiceStatusInfo(voice: VoiceEvent): { status: string; detail: string } 
       detail: `正在下载 ${voice.downloading.file} · ${Math.round(voice.downloading.progress * 100)}%`,
     };
   }
+  if (mode === 'local') {
+    return { status: 'ready', detail: `离线模型 ${LOCAL_ASR_MODEL}` };
+  }
   if (voice.asrReady) {
-    return { status: 'ready', detail: voice.mode === 'remote' ? '远程识别已就绪' : '离线识别模型已就绪' };
+    return { status: 'ready', detail: '在线识别已就绪' };
   }
   return { status: 'loading', detail: '正在加载语音模型…' };
 }
@@ -674,7 +679,7 @@ function VoicePage(props: SettingsProps) {
   const [asrKey, setAsrKey] = useState('');
   const [dirty, setDirty] = useState(false);
   const [saved, setSaved] = useState(false);
-  const status = voiceStatusInfo(voice);
+  const status = voiceStatusInfo(voice, mode);
 
   const touch = (): void => {
     setDirty(true);
@@ -682,7 +687,7 @@ function VoicePage(props: SettingsProps) {
   };
 
   const remoteInvalid = mode === 'remote' && (!endpoint.trim() || !asrModel.trim());
-  const validation = remoteInvalid ? '远程识别需要填写接口地址与模型' : null;
+  const validation = remoteInvalid ? '在线识别需要填写接口地址与模型' : null;
 
   const save = (): void => {
     if (validation) return;
@@ -707,7 +712,7 @@ function VoicePage(props: SettingsProps) {
       <div className="rd-set-list">
         <ToggleRow
           title="启用语音"
-          sub="关闭后浮条不再聆听，仍可打字。"
+          sub="关闭后可打字输入"
           checked={enabled}
           onChange={(next) => {
             setEnabled(next);
@@ -725,7 +730,7 @@ function VoicePage(props: SettingsProps) {
             value={mode}
             options={[
               { value: 'local', label: '离线识别' },
-              { value: 'remote', label: '远程识别' },
+              { value: 'remote', label: '在线识别' },
             ]}
             onChange={(next) => {
               setMode(next);
@@ -768,7 +773,7 @@ function VoicePage(props: SettingsProps) {
 
       {mode === 'remote' ? (
         <div className="rd-set-form">
-          <Field label="语音接口地址" htmlFor="rd-voice-endpoint" hint="OpenAI 兼容的 /audio/transcriptions 地址。">
+          <Field label="语音接口地址" htmlFor="rd-voice-endpoint">
             <input
               id="rd-voice-endpoint"
               className="rd-set-input"
@@ -784,7 +789,7 @@ function VoicePage(props: SettingsProps) {
             />
           </Field>
           <div className="rd-set-form-row">
-            <Field label="语音模型" htmlFor="rd-voice-model" hint="例如 whisper-1、gpt-4o-mini-transcribe。">
+            <Field label="语音模型" htmlFor="rd-voice-model" hint="例如 gpt-live-1.2和gemini-live-1。">
               <input
                 id="rd-voice-model"
                 className="rd-set-input"
@@ -944,7 +949,6 @@ function AppearancePage(props: SettingsProps) {
         <div className="rd-set-row rd-set-row--static">
           <span className="rd-set-row-main">
             <span className="rd-set-row-title">主题</span>
-            <span className="rd-set-row-sub">跟随系统会随 Windows 的浅色 / 深色自动切换，浮条的配色立即预览。</span>
           </span>
           <Seg<ThemeMode>
             label="主题"
@@ -960,7 +964,6 @@ function AppearancePage(props: SettingsProps) {
         <div className="rd-set-row rd-set-row--static">
           <span className="rd-set-row-main">
             <span className="rd-set-row-title">浮条位置</span>
-            <span className="rd-set-row-sub">浮条默认贴在工作区顶部居中，可拖动；选择底部后会移到底部并记住偏移。</span>
           </span>
           <Seg<BarPosition>
             label="浮条位置"
@@ -973,7 +976,7 @@ function AppearancePage(props: SettingsProps) {
           />
         </div>
       </div>
-      <p className="rd-set-hint">提示：按住浮条左侧拖动即可换位置，拖动后的偏移会保存在本机。画面上的批注由透明 overlay 绘制，截图里不会出现。</p>
+      <p className="rd-set-hint">注：按住浮条左侧拖动即可换位置，拖动后的偏移会保存在本机。画面上的批注由透明 overlay 绘制，截图里不会出现。</p>
       <SaveBar dirty={dirty} saved={saved} onSave={save} />
     </div>
   );
@@ -993,11 +996,6 @@ function ShortcutPage(props: SettingsProps) {
     .split('+')
     .map((part) => part.trim())
     .filter(Boolean);
-  const hint = shortcut.registered
-    ? '这是当前生效的系统级快捷键，任何窗口下都能按。'
-    : shortcut.shortcut !== shortcut.configured
-      ? `${shortcut.configured} 被其他应用占用，已自动改用 ${shortcut.shortcut}。`
-      : `${shortcut.configured} 注册失败，可能被其他应用占用；可改用托盘菜单显示浮条。`;
 
   return (
     <div className="rd-set-page">
@@ -1005,7 +1003,6 @@ function ShortcutPage(props: SettingsProps) {
         <div className="rd-set-row rd-set-row--static">
           <span className="rd-set-row-main">
             <span className="rd-set-row-title">显示 / 隐藏浮条</span>
-            <span className="rd-set-row-sub">{hint}</span>
           </span>
           <span className="rd-set-kbd-row">
             {keys.map((key, index) => (
@@ -1032,7 +1029,11 @@ function ShortcutPage(props: SettingsProps) {
           </div>
         ) : null}
       </div>
-      <p className="rd-set-hint">快捷键不可用时，可在右下角托盘图标上右键 → “显示浮条”。Esc 用于：审批时点“不允许”并收起；收起回复、设置、历史；中止聆听或正在进行的任务；空闲时隐藏浮条。</p>
+      <p className="rd-set-hint">
+        快捷键不可用时，可在右下角托盘图标上右键 → “显示浮条”。
+        <br />
+        Esc 用于：审批时点“不允许”并收起；收起回复、设置、历史；中止聆听或正在进行的任务。
+      </p>
     </div>
   );
 }
@@ -1064,7 +1065,7 @@ function MemoryPage(props: SettingsProps) {
       <p className="rd-set-lead">
         <b>Reskydive 记住的事</b>
         <br />
-        跨会话记住关于你和电脑的长期信息，比如常用说法、发送对象和习惯。每次开始新任务时它会自动翻出来；不会保存密码、密钥和验证码。
+        记住关于你和电脑的长期信息，比如常用命令、操作对象和习惯。这不会保存密码，密钥和验证码。
       </p>
       {memory.loading && !memory.items ? (
         <div className="rd-set-loading" role="status">
@@ -1242,7 +1243,6 @@ function HistoryPage(props: SettingsProps) {
           {confirmClear ? '再点一次确认清空' : '清空历史记录'}
         </button>
       </div>
-      {items && items.length > 0 ? <p className="rd-set-hint">清空后不可恢复。</p> : null}
     </div>
   );
 }
@@ -1310,7 +1310,7 @@ function MorePage(props: SettingsProps) {
   return (
     <div className="rd-set-page">
       <div className="rd-set-list">
-        <NavRow title="打开数据目录" sub={props.dataDir} value={<IconFolder size={14} />} onClick={props.onOpenDataDir} />
+        <NavRow title="本机数据目录" sub={props.dataDir} value={<IconFolder size={14} />} onClick={props.onOpenDataDir} />
         <NavRow
           title="项目主页"
           sub="GitHub · dwdpwp/reskydive"
@@ -1329,11 +1329,11 @@ function MorePage(props: SettingsProps) {
         <Logo size={30} />
         <div className="rd-set-about-text">
           <b>Reskydive</b>
-          <span>版本 {props.productVersion} · 语音助手浮条</span>
+          <span>版本 {props.productVersion} · 智能语音助手</span>
         </div>
       </div>
       <p className="rd-set-hint">
-        Reskydive 只在本机运行：屏幕理解与操作由本地 brain 服务完成，API Key 保存在本机数据目录。所有点击与输入都会在执行前征得你的确认。
+        Reskydive 的屏幕理解与操作由用户提供的AI模型完成，API Key则保存在本机数据目录。它仅在本机运行，并且采取敏感操作前均会征得用户的确认。
       </p>
     </div>
   );

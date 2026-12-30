@@ -1,6 +1,6 @@
 [project]
 name = "reskydive-brain"
-version = "0.4.3"
+version = "0.4.4"
 description = "Reskydive local brain service (v0.3 speech + vision computer-use backend)"
 requires-python = ">=3.11"
 dependencies = [
