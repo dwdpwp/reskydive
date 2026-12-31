@@ -688,6 +688,11 @@ class BrainService {
 
   /** Best-effort synchronous cleanup for process exit. */
   killSync(): void {
+    // Mark stopping first so the child exit event / in-flight startup does not
+    // schedule a reconnect or restart timer that could keep the app alive.
+    this.stopping = true;
+    this.clearTimers();
+    this.closeWs();
     const child = this.proc;
     this.proc = null;
     if (child && child.pid) {
@@ -1640,15 +1645,31 @@ function handleCommand(name: string, args: unknown[]): void {
       allowQuit = true;
       shuttingDown = true;
       clearConfigTimer();
+      log('quit: stopping brain');
       try {
         brain.killSync();
-      } catch {
-        /* ignore */
+        log('quit: brain stopped');
+      } catch (err) {
+        log('quit: brain stop failed:', err);
       }
       // Defer the exit out of this IPC handler; calling app.exit() directly
       // inside an IPC/event dispatch can be a no-op on some Electron builds.
+      // Graceful app.exit()/process.exit() have both been observed to stall
+      // while Chromium tears down a packaged app with DevTools/renderers
+      // attached. Use Node's immediate exit primitive after the synchronous
+      // brain cleanup above so the process always ends.
       setTimeout(() => {
-        app.exit(0);
+        log('quit: terminating');
+        try {
+          brain.killSync();
+        } catch {
+          /* ignore */
+        }
+        const hardExit = (process as unknown as { reallyExit?: (code: number) => never }).reallyExit;
+        if (typeof hardExit === 'function') {
+          hardExit.call(process, 0);
+        }
+        process.exit(0);
       }, 50);
       return;
     }
@@ -1877,7 +1898,6 @@ async function runSmoke(): Promise<void> {
   } catch {
     /* ignore */
   }
-  traceSmoke('after-exit');
 }
 
 /* ------------------------------------------------------------------ */
