@@ -21,3 +21,13 @@ Thumbs.db
 
 .e2e-tmp/
 backend/.data/
+
+# local test / lint / browser artifacts
+backend/.pytest_cache/
+backend/.ruff_cache/
+backend/pytest-of-*/
+backend/reskydive-browser-live-*/
+backend/tmp*/
+backend/.data/
+.ruff_cache/
+.pytest_cache/

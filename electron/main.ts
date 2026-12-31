@@ -20,7 +20,8 @@ import {
   shell,
   type MenuItemConstructorOptions,
 } from 'electron';
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as net from 'node:net';
@@ -218,10 +219,10 @@ function getFreePort(): Promise<number> {
   });
 }
 
-function checkHealth(port: number): Promise<boolean> {
+function checkHealth(port: number, token: string): Promise<boolean> {
   return new Promise((resolve) => {
     const req = http.get(
-      { host: '127.0.0.1', port, path: '/health', timeout: 600 },
+      { host: '127.0.0.1', port, path: '/health', timeout: 600, headers: { 'X-Reskydive-Token': token } },
       (res) => {
         res.resume();
         resolve((res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300);
@@ -318,6 +319,7 @@ class BrainService {
   private proc: ChildProcess | null = null;
   private ws: WebSocket | null = null;
   private port = 0;
+  private wsToken = crypto.randomBytes(32).toString('hex');
   private state: BackendState = 'starting';
   private latencyMs: number | null = null;
   private stopping = false;
@@ -417,6 +419,7 @@ class BrainService {
         NO_PROXY: appendNoProxy(process.env.NO_PROXY),
         no_proxy: appendNoProxy(process.env.no_proxy),
         RESKYDIVE_DATA_DIR: this.dataDir || app.getPath('userData'),
+        RESKYDIVE_WS_TOKEN: this.wsToken,
       };
       if (isSmoke) env.RESKYDIVE_DISABLE_VOICE = '1';
       this.openLog();
@@ -446,7 +449,7 @@ class BrainService {
       while (Date.now() < deadline) {
         if (this.stopping) return;
         if (this.proc !== child) throw new Error('本地服务启动失败');
-        if (await checkHealth(this.port)) {
+        if (await checkHealth(this.port, this.wsToken)) {
           healthy = true;
           break;
         }
@@ -511,7 +514,7 @@ class BrainService {
       if (this.stopping) return;
       if (!this.proc || this.proc.exitCode !== null) return;
       void (async () => {
-        if (await checkHealth(this.port)) await this.connectWs();
+        if (await checkHealth(this.port, this.wsToken)) await this.connectWs();
         else this.scheduleReconnect();
       })();
     }, 1200);
@@ -522,8 +525,9 @@ class BrainService {
     this.connecting = true;
     try {
       this.closeWs();
-      let ws = await openSocket(`ws://127.0.0.1:${this.port}/v1/session`);
-      if (!ws) ws = await openSocket(`ws://127.0.0.1:${this.port}/ws`);
+      const query = `?token=${encodeURIComponent(this.wsToken)}`;
+      let ws = await openSocket(`ws://127.0.0.1:${this.port}/v1/session${query}`);
+      if (!ws) ws = await openSocket(`ws://127.0.0.1:${this.port}/ws${query}`);
       if (!ws) {
         log('brain websocket unavailable, will retry');
         this.scheduleReconnect();
@@ -689,7 +693,7 @@ class BrainService {
     if (child && child.pid) {
       try {
         if (process.platform === 'win32') {
-          execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], () => undefined);
+          execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { timeout: 1500, stdio: 'ignore' });
         } else {
           child.kill('SIGKILL');
         }
@@ -1242,8 +1246,7 @@ function refreshTrayMenu(): void {
     {
       label: `退出 ${BRAND_NAME}`,
       click: () => {
-        quitting = true;
-        app.quit();
+        handleCommand('quit', []);
       },
     },
   ];
@@ -1630,8 +1633,23 @@ function handleCommand(name: string, args: unknown[]): void {
       return;
     }
     case 'quit': {
+      // Exit directly: Electron's async app.quit() path can stall on some
+      // Windows hosts after the tray/window handlers run. The brain child is
+      // killed synchronously (taskkill /T) before this process exits.
       quitting = true;
-      app.quit();
+      allowQuit = true;
+      shuttingDown = true;
+      clearConfigTimer();
+      try {
+        brain.killSync();
+      } catch {
+        /* ignore */
+      }
+      // Defer the exit out of this IPC handler; calling app.exit() directly
+      // inside an IPC/event dispatch can be a no-op on some Electron builds.
+      setTimeout(() => {
+        app.exit(0);
+      }, 50);
       return;
     }
     default:
@@ -1765,6 +1783,7 @@ function registerIpc(): void {
     const ok =
       (barWin && !barWin.isDestroyed() && event.sender === barWin.webContents) ||
       (onboardingWin && !onboardingWin.isDestroyed() && event.sender === onboardingWin.webContents);
+    log('quit IPC received, authorized=', ok);
     if (!ok) return;
     handleCommand('quit', []);
   });
@@ -1839,32 +1858,26 @@ async function runSmoke(): Promise<void> {
   } catch {
     /* ignore */
   }
-  // eslint-disable-next-line no-console
-  console.log(`__SMOKE__${JSON.stringify(payload)}`);
+  // Write the result with a synchronous write so a caller reading stdout over
+  // a pipe always receives the complete payload before this smoke-only process
+  // exits.  Smoke mode owns the app and has already stopped the brain above.
+  // Write the result with a synchronous write so a caller reading stdout over
+  // a pipe always receives the complete payload before this smoke-only process
+  // exits.  Smoke mode owns the app and has already stopped the brain above.
+  try {
+    fs.writeSync(1, `__SMOKE__${JSON.stringify(payload)}\n`);
+  } catch {
+    // eslint-disable-next-line no-console
+    console.log(`__SMOKE__${JSON.stringify(payload)}`);
+  }
   quitting = true;
   allowQuit = true;
   try {
-    tray?.destroy();
-    tray = null;
+    app.exit(0);
   } catch {
     /* ignore */
   }
-  try {
-    overlayWin?.destroy();
-  } catch {
-    /* ignore */
-  }
-  try {
-    onboardingWin?.destroy();
-  } catch {
-    /* ignore */
-  }
-  try {
-    barWin?.destroy();
-  } catch {
-    /* ignore */
-  }
-  app.exit(0);
+  traceSmoke('after-exit');
 }
 
 /* ------------------------------------------------------------------ */
@@ -1920,6 +1933,23 @@ function ensureAppShortcuts(): void {
   }
 }
 
+async function checkForUpdates(): Promise<void> {
+  if (!app.isPackaged || isSmoke || process.env.RESKYDIVE_DISABLE_AUTO_UPDATE === '1') return;
+  try {
+    const { autoUpdater } = await import('electron-updater');
+    autoUpdater.autoDownload = true;
+    autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.on('error', (err: unknown) => {
+      log('updater error:', err instanceof Error ? err.message : String(err));
+    });
+    autoUpdater.on('update-available', (info: { version?: string }) => log('update available:', String(info?.version ?? '')));
+    autoUpdater.on('update-downloaded', (info: { version?: string }) => log('update downloaded:', String(info?.version ?? '')));
+    await autoUpdater.checkForUpdatesAndNotify();
+  } catch (err) {
+    log('updater unavailable:', err instanceof Error ? err.message : String(err));
+  }
+}
+
 async function bootstrapApp(): Promise<void> {
   settings = loadSettings();
   brain.setDataDirectory(resolveBrainDataDir());
@@ -1934,6 +1964,7 @@ async function bootstrapApp(): Promise<void> {
   createOverlayWindow();
   createTray();
   void brain.start();
+  void checkForUpdates();
   screen.on('display-metrics-changed', () => relayout());
   screen.on('display-added', () => relayout());
   screen.on('display-removed', () => relayout());
@@ -1952,24 +1983,18 @@ if (!gotLock) {
   app.on('window-all-closed', () => {
     // Stay alive in the tray; quitting is explicit.
   });
-  app.on('before-quit', (event) => {
-    if (allowQuit) return;
-    event.preventDefault();
-    if (shuttingDown) return;
-    shuttingDown = true;
+  app.on('before-quit', () => {
     quitting = true;
-    void (async () => {
-      clearConfigTimer();
-      try {
-        await brain.stop();
-      } catch {
-        /* ignore */
-      }
-      allowQuit = true;
-      app.quit();
-    })();
+    allowQuit = true;
+    shuttingDown = true;
+    clearConfigTimer();
   });
   app.on('will-quit', () => {
+    try {
+      brain.killSync();
+    } catch {
+      /* ignore */
+    }
     try {
       globalShortcut.unregisterAll();
     } catch {

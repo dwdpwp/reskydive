@@ -15,7 +15,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,7 +42,19 @@ DEFAULT_CAPTION_TTL = 6000
 
 OVERLAY_VERBS = {"pen", "marker", "label", "caption", "clear"}
 SHAPE_VERBS = {"circle", "ellipse"}
-TEXT_VERBS = {"say", "done", "escalate", "ask", "type", "open_app", "open_url", "run_bash", "recall_history", "remember", "recall"}
+TEXT_VERBS = {
+    "say",
+    "done",
+    "escalate",
+    "ask",
+    "type",
+    "open_app",
+    "open_url",
+    "run_bash",
+    "recall_history",
+    "remember",
+    "recall",
+}
 NOARG_VERBS = {"noop", "clear"}
 UI_ACTION_VERBS = {
     "open_app",
@@ -61,7 +72,14 @@ UI_ACTION_VERBS = {
     "stroke",
 }
 PLANNER_TOOL_VERBS = {"run_bash", "recall_history", "remember", "recall"}
-ALL_VERBS = UI_ACTION_VERBS | OVERLAY_VERBS | SHAPE_VERBS | TEXT_VERBS | NOARG_VERBS | {"click", "double_click", "right_click", "move", "scroll", "press", "hotkey", "wait", "drag"}
+ALL_VERBS = (
+    UI_ACTION_VERBS
+    | OVERLAY_VERBS
+    | SHAPE_VERBS
+    | TEXT_VERBS
+    | NOARG_VERBS
+    | {"click", "double_click", "right_click", "move", "scroll", "press", "hotkey", "wait", "drag"}
+)
 
 MAX_BASH_OUTPUT = 4000
 BASH_TIMEOUT_S = 30.0
@@ -354,7 +372,9 @@ def _parse_circle(rest: str, line_no: int, raw: str) -> ParsedAction | None:
     segments = 36
     if len(values) > 3 and values[3] > 0:
         segments = int(max(8, min(180, round(values[3]))))
-    return ParsedAction(verb="circle", args={"cx": cx, "cy": cy, "r": r, "segments": segments}, raw=raw, line_no=line_no)
+    return ParsedAction(
+        verb="circle", args={"cx": cx, "cy": cy, "r": r, "segments": segments}, raw=raw, line_no=line_no
+    )
 
 
 def _parse_ellipse(rest: str, line_no: int, raw: str) -> ParsedAction | None:
@@ -447,7 +467,9 @@ def _parse_caption(rest: str, line_no: int, raw: str) -> ParsedAction | None:
     if not text:
         return None
     ttl, explicit = _parse_ttl(opts.get("ttl"), DEFAULT_CAPTION_TTL)
-    return ParsedAction(verb="caption", args={"text": text, "ttl": ttl, "ttl_explicit": explicit}, raw=raw, line_no=line_no)
+    return ParsedAction(
+        verb="caption", args={"text": text, "ttl": ttl, "ttl_explicit": explicit}, raw=raw, line_no=line_no
+    )
 
 
 def _parse_verb(verb: str, rest: str, line_no: int, raw: str) -> ParsedAction | None:
@@ -463,7 +485,19 @@ def _parse_verb(verb: str, rest: str, line_no: int, raw: str) -> ParsedAction | 
         return _parse_caption(rest, line_no, raw)
     if verb in ("clear", "noop"):
         return ParsedAction(verb=verb, args={}, raw=raw, line_no=line_no)
-    if verb in ("say", "done", "escalate", "ask", "type", "open_app", "open_url", "run_bash", "recall_history", "remember", "recall"):
+    if verb in (
+        "say",
+        "done",
+        "escalate",
+        "ask",
+        "type",
+        "open_app",
+        "open_url",
+        "run_bash",
+        "recall_history",
+        "remember",
+        "recall",
+    ):
         text = _parse_text_arg(rest)
         if text is None:
             return None
@@ -479,13 +513,10 @@ def _parse_verb(verb: str, rest: str, line_no: int, raw: str) -> ParsedAction | 
         if not tokens:
             return None
         button = "left"
-        extra: list[str] = []
         if len(tokens) > 2:
             maybe = tokens[2].strip().lower()
             if maybe in ("left", "right", "middle", "l", "r", "m"):
                 button = {"l": "left", "r": "right", "m": "middle"}.get(maybe, maybe)
-            else:
-                extra = tokens[2:]
         values = _parse_ints(tokens[:2], 2)
         if values is None:
             return None
@@ -612,14 +643,15 @@ def _scale_radius(value: float, frame: Frame, axis: str = "x") -> int:
     return int(max(1, round(float(value) / s)))
 
 
-def build_overlay_ops(action: ParsedAction, frame: Frame, ttl_default: int = DEFAULT_OVERLAY_TTL) -> list[dict[str, Any]]:
+def build_overlay_ops(
+    action: ParsedAction, frame: Frame, ttl_default: int = DEFAULT_OVERLAY_TTL
+) -> list[dict[str, Any]]:
     """Convert an overlay action to protocol overlay ops with physical pixel coordinates."""
     verb = action.verb
     args = action.args
     if verb == "clear":
         return [{"op": "clear"}]
     if verb in ("pen", "marker"):
-        points = [[0, 0]]
         converted: list[list[int]] = []
         for point in args.get("points", []):
             px, py = frame_to_screen(point[0], point[1], frame)
@@ -815,7 +847,10 @@ def _alias(names: list[str], candidates: list[tuple[str, str]]) -> None:
 
 
 _alias(["notepad", "记事本", "记事簿"], [("search", "notepad"), ("command", "notepad.exe")])
-_alias(["calc", "calculator", "计算器"], [("search", "计算器"), ("search", "calc"), ("command", "calc.exe"), ("uri", "calculator:")])
+_alias(
+    ["calc", "calculator", "计算器"],
+    [("search", "计算器"), ("search", "calc"), ("command", "calc.exe"), ("uri", "calculator:")],
+)
 _alias(
     ["explorer", "资源管理器", "文件资源管理器", "file explorer"],
     [("search", "文件资源管理器"), ("command", "explorer.exe")],
@@ -823,16 +858,28 @@ _alias(
 _alias(["mspaint", "paint", "画图"], [("search", "画图"), ("search", "paint"), ("command", "mspaint.exe")])
 _alias(["cmd", "命令提示符", "command prompt"], [("search", "命令提示符"), ("command", "cmd.exe")])
 _alias(["powershell", "pwsh"], [("search", "Windows PowerShell"), ("command", "powershell.exe")])
-_alias(["wt", "terminal", "终端", "windows terminal"], [("search", "Windows Terminal"), ("search", "终端"), ("command", "wt.exe")])
-_alias(["msedge", "edge", "microsoft edge"], [("search", "Microsoft Edge"), ("command", "msedge.exe"), ("uri", "microsoft-edge:")])
-_alias(["chrome", "google chrome", "谷歌浏览器"], [("search", "Google Chrome"), ("search", "Chrome"), ("command", "chrome.exe")])
+_alias(
+    ["wt", "terminal", "终端", "windows terminal"],
+    [("search", "Windows Terminal"), ("search", "终端"), ("command", "wt.exe")],
+)
+_alias(
+    ["msedge", "edge", "microsoft edge"],
+    [("search", "Microsoft Edge"), ("command", "msedge.exe"), ("uri", "microsoft-edge:")],
+)
+_alias(
+    ["chrome", "google chrome", "谷歌浏览器"],
+    [("search", "Google Chrome"), ("search", "Chrome"), ("command", "chrome.exe")],
+)
 _alias(["firefox", "火狐"], [("search", "Firefox"), ("command", "firefox.exe")])
 _alias(["wechat", "微信", "weixin"], [("search", "微信"), ("search", "WeChat"), ("command", "WeChat.exe")])
 _alias(["qq"], [("search", "QQ"), ("command", "QQ.exe")])
 _alias(["settings", "设置", "windows settings"], [("uri", "ms-settings:")])
 _alias(["taskmgr", "任务管理器", "task manager"], [("command", "taskmgr.exe")])
 _alias(["control", "控制面板", "control panel"], [("command", "control.exe")])
-_alias(["snippingtool", "截图工具", "snipping tool"], [("search", "截图工具"), ("command", "snippingtool.exe"), ("uri", "ms-screenclip:")])
+_alias(
+    ["snippingtool", "截图工具", "snipping tool"],
+    [("search", "截图工具"), ("command", "snippingtool.exe"), ("uri", "ms-screenclip:")],
+)
 _alias(["word", "winword"], [("search", "Word"), ("command", "winword.exe")])
 _alias(["excel"], [("search", "Excel"), ("command", "excel.exe")])
 _alias(["powerpoint", "ppt"], [("search", "PowerPoint"), ("command", "powerpnt.exe")])
@@ -866,7 +913,10 @@ def _start_menu_entries() -> list[tuple[str, str]]:
         if programdata:
             roots.append(Path(programdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs")
         if not roots and os.name == "nt":
-            roots.append(Path(os.environ.get("USERPROFILE", "C:/Users/Default")) / "AppData/Roaming/Microsoft/Windows/Start Menu/Programs")
+            roots.append(
+                Path(os.environ.get("USERPROFILE", "C:/Users/Default"))
+                / "AppData/Roaming/Microsoft/Windows/Start Menu/Programs"
+            )
         for root in roots:
             try:
                 if not root.is_dir():
@@ -1494,7 +1544,10 @@ async def _emit_op(emit: Callable[[dict[str, Any]], Any] | None, op: dict[str, A
 def _circle_points(args: dict[str, Any]) -> list[tuple[float, float]]:
     cx, cy, r = float(args["cx"]), float(args["cy"]), float(args["r"])
     segments = int(args.get("segments", 36))
-    return [(cx + r * math.cos(2 * math.pi * i / segments), cy + r * math.sin(2 * math.pi * i / segments)) for i in range(segments + 1)]
+    return [
+        (cx + r * math.cos(2 * math.pi * i / segments), cy + r * math.sin(2 * math.pi * i / segments))
+        for i in range(segments + 1)
+    ]
 
 
 def _ellipse_points(args: dict[str, Any]) -> list[tuple[float, float]]:

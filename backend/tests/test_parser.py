@@ -6,7 +6,6 @@ import unittest
 
 from PIL import Image
 
-from tests import util  # noqa: F401 - puts backend/ on sys.path
 from app.actions import (
     build_overlay_ops,
     is_overlay_action,
@@ -19,6 +18,7 @@ from app.actions import (
     scroll_notches,
 )
 from app.screen import Frame, frame_to_screen
+from tests import util  # noqa: F401 - puts backend/ on sys.path
 
 ALL_COLORS = {"coral", "rose", "amber", "gold", "sky", "mint", "violet", "white", "ink"}
 
@@ -74,7 +74,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(a.args["text"], 'she said "hi" ok')
         a = self.parse('type "a \\\\ b"')
         self.assertEqual(a.args["text"], "a \\ b")
-        a = self.parse('type 中文输入')
+        a = self.parse("type 中文输入")
         self.assertEqual(a.args["text"], "中文输入")
 
     def test_hotkey_and_press(self):
@@ -87,8 +87,28 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(a.args["keys"], ["ctrl", "alt", "delete"])
         a = self.parse("press enter")
         self.assertEqual((a.verb, a.args["key"]), ("press", "enter"))
-        for key in ("esc", "tab", "space", "backspace", "delete", "up", "down", "left", "right",
-                    "home", "end", "pageup", "pagedown", "f1", "f12", "f24", "a", "z", "0", "9"):
+        for key in (
+            "esc",
+            "tab",
+            "space",
+            "backspace",
+            "delete",
+            "up",
+            "down",
+            "left",
+            "right",
+            "home",
+            "end",
+            "pageup",
+            "pagedown",
+            "f1",
+            "f12",
+            "f24",
+            "a",
+            "z",
+            "0",
+            "9",
+        ):
             a = self.parse(f"press {key}")
             self.assertEqual(a.args["key"], key)
 
@@ -165,12 +185,12 @@ class ParserTests(unittest.TestCase):
                 "",
                 "```",
                 "  # indented comment",
-                "  say \"你好\"   # trailing comment",
+                '  say "你好"   # trailing comment',
                 "click 10 20",
                 "totally unknown verb here",
                 "```",
                 "   ",
-                "done \"ok\"",
+                'done "ok"',
             ]
         )
         script = parse_script(text)
@@ -181,7 +201,7 @@ class ParserTests(unittest.TestCase):
         self.assertIn("totally unknown verb here", script.skipped[0])
 
     def test_case_insensitive_verbs(self):
-        script = parse_script("CLICK 1 2\nSay \"Hi\"\nDONE \"ok\"")
+        script = parse_script('CLICK 1 2\nSay "Hi"\nDONE "ok"')
         self.assertEqual([a.verb for a in script.actions], ["click", "say", "done"])
         self.assertEqual(script.actions[1].args["text"], "Hi")
 
@@ -195,7 +215,7 @@ class ParserTests(unittest.TestCase):
     def test_control_verbs(self):
         for line, verb in [
             ("noop", "noop"),
-            ("escalate \"needs planning\"", "escalate"),
+            ('escalate "needs planning"', "escalate"),
             ('ask "Really delete?"', "ask"),
             ('remember "user prefers dark mode"', "remember"),
             ('recall "theme"', "recall"),
@@ -265,8 +285,10 @@ class CoordinateTests(unittest.TestCase):
 
         label = parse_line('label 50 60 "Hi" color=mint bg=on ttl=5000')
         op = build_overlay_ops(label, frame)[0]
-        self.assertEqual((op["op"], op["x"], op["y"], op["text"], op["color"], op["bg"], op["ttl"]),
-                         ("label", 100, 120, "Hi", "mint", True, 5000))
+        self.assertEqual(
+            (op["op"], op["x"], op["y"], op["text"], op["color"], op["bg"], op["ttl"]),
+            ("label", 100, 120, "Hi", "mint", True, 5000),
+        )
 
         cap = parse_line('caption "Watching" 1500')
         op = build_overlay_ops(cap, frame)[0]

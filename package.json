@@ -1,7 +1,7 @@
 {
   "name": "reskydive",
   "productName": "Reskydive",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "private": true,
   "description": "Reskydive — 语音优先的 Windows 桌面 AI 操作助手",
   "author": "dwdpwp",
@@ -19,11 +19,13 @@
     "dist:zip": "pnpm run build && pnpm run backend:bundle && electron-builder --win zip",
     "dist:dir": "pnpm run build && pnpm run backend:bundle && electron-builder --win dir",
     "typecheck": "tsc --noEmit",
+    "audit": "pnpm audit --prod --audit-level=high --registry=https://registry.npmjs.org",
     "e2e": "pnpm run build && node scripts/e2e.mjs",
     "e2e:real": "pnpm run build && node scripts/e2e.mjs --mode real",
     "dist:installer": "pnpm run build && pnpm run backend:bundle && electron-builder --win nsis"
   },
   "dependencies": {
+    "electron-updater": "6.8.11",
     "ws": "^8.23.4"
   },
   "devDependencies": {

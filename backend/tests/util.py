@@ -30,12 +30,13 @@ def remove_tree(path: str | Path) -> None:
             time.sleep(0.15)
     shutil.rmtree(target, ignore_errors=True)
 
+
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.agent import Agent  # noqa: E402
 from app.actions import DryRunInput, Executor  # noqa: E402
+from app.agent import Agent  # noqa: E402
 from app.config import ConfigStore  # noqa: E402
 from app.history import HistoryStore  # noqa: E402
 from app.llm import FakeBackend  # noqa: E402
@@ -93,7 +94,9 @@ def isolated_env(data_dir: str, **extra: str) -> None:
 
 def write_config(tmp: str, **sections: Any) -> None:
     """Pre-seed config.json with a dummy key and local endpoint."""
-    base: dict[str, Any] = {"llm": {"apiKey": "sk-test-unit", "baseUrl": "http://127.0.0.1:9/v1", "model": "fake-model"}}
+    base: dict[str, Any] = {
+        "llm": {"apiKey": "sk-test-unit", "baseUrl": "http://127.0.0.1:9/v1", "model": "fake-model"}
+    }
     for name, value in sections.items():
         if isinstance(value, dict) and isinstance(base.get(name), dict):
             base[name].update(value)
@@ -122,6 +125,7 @@ class AgentHarness:
         self.executor: Executor | None = None
         self.fake: FakeBackend | None = None
         self.events: list[dict[str, Any]] = []
+        self.auto_approve = True
 
     def build(
         self,
@@ -149,13 +153,19 @@ class AgentHarness:
         path = write_script(self.tmp, script)
         self.fake = FakeBackend(path)
         self.events = []
+
+        def _emit(event: dict[str, Any]) -> None:
+            self.events.append(event)
+            if self.auto_approve and event.get("type") == "approval" and self.agent is not None:
+                self.agent.handle_message({"type": "approval_response", "id": event.get("id"), "allow": True})
+
         self.agent = Agent(
             self.config,
             history=self.history,
             fake_llm=self.fake,
             screen=self.screen,
             executor=self.executor,
-            emitter=self.events.append,
+            emitter=_emit,
         )
         return self.agent
 

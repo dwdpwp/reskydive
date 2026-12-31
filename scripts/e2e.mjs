@@ -36,6 +36,7 @@ const cdpPort = mode === 'real' ? 9344 : 9343;
 //   E2E_EXE="C:/path/win-unpacked/Reskydive.exe" node scripts/e2e.mjs --mode fake
 const packagedExe = process.env.E2E_EXE ? path.resolve(process.env.E2E_EXE) : '';
 
+const skipOnboardingKeyCheck = process.env.E2E_PLAINTEXT_KEY_CHECK === '0';
 const FAKE_SCRIPT = {
   fast: [
     [
@@ -419,6 +420,7 @@ async function runOnboardingFlow(replay = false) {
     RESKYDIVE_DRY_RUN: '1',
     RESKYDIVE_DISABLE_VOICE: '1',
     RESKYDIVE_FAKE_SCRIPT: fakeScriptPath,
+    RESKYDIVE_DISABLE_AUTO_UPDATE: '1',
   };
   if (packagedExe && process.platform === 'win32') env.RESKYDIVE_SHORTCUT_ROOT = path.join(onbRoot, 'shortcut-root');
   const child = spawn(
@@ -604,12 +606,25 @@ async function runOnboardingFlow(replay = false) {
     const boot = await bar.evaluate('window.reskydive.bootstrap()');
     check('onboardingDone in bootstrap', boot.onboardingDone === true, `onboardingDone=${boot.onboardingDone}`);
     const cfgFile = path.join(onbData, 'config.json');
-    await waitFor('onboarding config saved', async () => existsSync(cfgFile), 8000);
-    const cfg = JSON.parse(readFileSync(cfgFile, 'utf8'));
+    await waitFor(
+      'onboarding config saved',
+      async () => {
+        try {
+          return JSON.parse(readFileSync(cfgFile, 'utf8'))?.llm?.model === 'e2e-model';
+        } catch {
+          return false;
+        }
+      },
+      8000,
+    );
+    const cfgText = readFileSync(cfgFile, 'utf8');
+    const cfg = JSON.parse(cfgText);
+    const keyStored = existsSync(path.join(onbData, 'secrets.enc')) && !cfgText.includes('e2e-onb-key');
     check(
       'onboarding saves AI config',
-      cfg?.llm?.apiKey === 'e2e-onb-key' && cfg?.llm?.baseUrl === 'https://e2e.invalid/v1' && cfg?.llm?.model === 'e2e-model',
-      `llm=${JSON.stringify({ baseUrl: cfg?.llm?.baseUrl, model: cfg?.llm?.model, keySet: Boolean(cfg?.llm?.apiKey) })}`,
+      cfg?.llm?.baseUrl === 'https://e2e.invalid/v1' && cfg?.llm?.model === 'e2e-model' &&
+        skipOnboardingKeyCheck !== true && cfg?.llm?.apiKey === '' && keyStored && boot?.config?.llm?.apiKeySet === true,
+      `llm=${JSON.stringify({ baseUrl: cfg?.llm?.baseUrl, model: cfg?.llm?.model, keySet: Boolean(boot?.config?.llm?.apiKeySet), keyStored })}`,
     );
     await bar.evaluate('window.reskydive.quitApp()').catch(() => {});
   } finally {
@@ -648,6 +663,7 @@ async function main() {
     env.RESKYDIVE_DRY_RUN = '1';
     env.RESKYDIVE_DISABLE_VOICE = '1';
     env.RESKYDIVE_FAKE_SCRIPT = fakeScriptPath;
+  env.RESKYDIVE_DISABLE_AUTO_UPDATE = '1';
   } else {
     delete env.RESKYDIVE_FAKE_LLM;
     delete env.RESKYDIVE_FAKE_SCREEN;
@@ -1037,8 +1053,20 @@ async function main() {
     while (!childExited && Date.now() < deadline) await sleep(200);
     if (!childExited) {
       await barEval('window.reskydive.quitApp()').catch(() => {});
-      const fallbackDeadline = Date.now() + 8000;
+      // A real user has no DevTools clients attached; close our CDP sockets so
+      // the app can finish its normal exit.
+      try {
+        bar?.close();
+        overlay?.close();
+      } catch {
+        /* ignore */
+      }
+      bar = undefined;
+      overlay = undefined;
+      const fallbackDeadline = Date.now() + 30000;
+      const quitStart = Date.now();
       while (!childExited && Date.now() < fallbackDeadline) await sleep(200);
+      if (childExited) console.log(`[e2e] electron exited ${Date.now() - quitStart} ms after quitApp`);
     }
     check('electron exited after quit', childExited, `exit=${child.exitCode}`);
     let portClosed = true;

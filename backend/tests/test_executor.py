@@ -10,9 +10,9 @@ import unittest
 
 from PIL import Image
 
-from tests import util  # noqa: F401
 from app.actions import DryRunInput, Executor, parse_line
 from app.screen import Frame
+from tests import util  # noqa: F401
 
 
 def make_frame() -> Frame:

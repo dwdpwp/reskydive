@@ -1,8 +1,11 @@
 """Configuration store for Reskydive Brain.
 
 Data directory: ``%LOCALAPPDATA%\\Reskydive`` (override with ``RESKYDIVE_DATA_DIR``).
-User settings live in ``<data_dir>/config.json``. API keys are stored there only and are
-never returned by :meth:`ConfigStore.public` or written to logs.
+User settings live in ``<data_dir>/config.json``.  API keys and other secrets
+are stored separately in ``<data_dir>/secrets.enc`` protected by the OS secret
+store (:mod:`app.secrets`); they are never returned by :meth:`ConfigStore.public`
+or written to logs.  Older config files that still contain plaintext keys are
+migrated on load and rewritten without secrets.
 """
 
 from __future__ import annotations
@@ -17,6 +20,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from .secrets import SecretStore, SecretStoreError
+
 log = logging.getLogger("reskydive.config")
 
 DEFAULT_LLM_BASE_URL = ""
@@ -25,8 +30,21 @@ DEFAULT_ASR_MODEL = "FunAudioLLM/SenseVoiceSmall"
 
 SECRET_CLEAR = "__clear__"
 
+SECRET_FIELDS: dict[str, tuple[str, ...]] = {
+    "llm": ("apiKey",),
+    "voice": ("asrKey", "realtimeKey", "ttsKey"),
+}
+SECRET_KEYS: dict[tuple[str, str], str] = {
+    ("llm", "apiKey"): "llm.apiKey",
+    ("voice", "asrKey"): "voice.asrKey",
+    ("voice", "realtimeKey"): "voice.realtimeKey",
+    ("voice", "ttsKey"): "voice.ttsKey",
+}
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "llm": {
+        "provider": "custom",
+        "protocol": "auto",
         "baseUrl": DEFAULT_LLM_BASE_URL,
         "model": DEFAULT_LLM_MODEL,
         "apiKey": "",
@@ -42,18 +60,43 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "asrEndpoint": "",
         "asrModel": DEFAULT_ASR_MODEL,
         "asrKey": "",
+        "realtimeEnabled": False,
+        "realtimeProvider": "openai",
+        "realtimeEndpoint": "",
+        "realtimeModel": "",
+        "realtimeKey": "",
+        "ttsMode": "off",
+        "ttsEndpoint": "",
+        "ttsModel": "",
+        "ttsVoice": "",
+        "ttsKey": "",
     },
     "brain": {
         "screenMaxEdge": 1280,
         "jpegQuality": 72,
-        "maxSteps": 50,
+        "maxSteps": 20,
         "reflection": True,
         "inactivityLockS": 600,
+        "contextWindowTokens": 131072,
+        "approvalTimeoutS": 120,
+    },
+    "browser": {
+        "enabled": True,
+        "timeoutS": 20,
+        "maxPages": 1,
     },
     "appearance": {"theme": "auto", "position": "top"},
     "shortcut": {"toggle": "Alt+Space"},
     "overlay": {"ttl": 60000},
 }
+
+LLM_PROVIDERS = frozenset(
+    {"custom", "openai", "google", "openrouter", "trustedrouter", "vercel", "deepseek", "ollama", "lmstudio"}
+)
+LLM_PROTOCOLS = frozenset({"auto", "chat", "responses", "gemini"})
+REALTIME_PROVIDERS = frozenset({"off", "openai", "gemini", "stream"})
+TTS_MODES = frozenset({"off", "local", "remote"})
+ASR_MODES = frozenset({"local", "remote"})
 
 
 # ---------------------------------------------------------------------------
@@ -158,9 +201,16 @@ class ConfigStore:
         self.data_dir = Path(data_dir) if data_dir else default_data_dir()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.data_dir / "config.json"
+        self.secrets_path = self.data_dir / "secrets.enc"
         self._lock = threading.RLock()
         self._cfg: dict[str, Any] = copy.deepcopy(DEFAULT_CONFIG)
         self.voice_env_disabled = _env_flag("RESKYDIVE_DISABLE_VOICE")
+        self._secret_store: SecretStore | None = None
+        try:
+            self._secret_store = SecretStore(self.data_dir)
+        except Exception as exc:  # keep the app usable if OS crypto is unavailable
+            log.warning("无法初始化密钥存储: %s", exc)
+            self._secret_store = None
         self._load()
 
     # -- loading / saving --------------------------------------------------
@@ -172,11 +222,45 @@ class ConfigStore:
                 loaded = json.loads(self.path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 loaded = None
+        dirty = loaded is None
         if isinstance(loaded, dict):
             self._apply_loaded(loaded)
+            dirty = self._load_secrets(loaded) or dirty
         self._apply_env()
-        if loaded is None:
+        if dirty:
             self._save()
+
+    def _load_secrets(self, raw: dict[str, Any]) -> bool:
+        """Move any legacy plaintext secrets into the protected store.
+
+        Returns True when config.json should be rewritten without secrets.
+        """
+        migrated = False
+        for section, keys in SECRET_FIELDS.items():
+            raw_section = raw.get(section) if isinstance(raw.get(section), dict) else {}
+            for key in keys:
+                name = SECRET_KEYS[(section, key)]
+                plain = self._cfg[section].get(key, "")
+                stored = ""
+                if self._secret_store is not None:
+                    try:
+                        stored = self._secret_store.get(name)
+                    except Exception as exc:
+                        log.warning("读取密钥 %s 失败: %s", name, exc)
+                if stored:
+                    self._cfg[section][key] = stored
+                elif plain:
+                    if self._secret_store is not None:
+                        try:
+                            self._secret_store.set(name, plain)
+                        except (SecretStoreError, OSError) as exc:
+                            log.error("无法加密保存密钥 %s: %s", name, exc)
+                    self._cfg[section][key] = plain
+                else:
+                    self._cfg[section][key] = ""
+                if isinstance(raw_section, dict) and raw_section.get(key):
+                    migrated = True
+        return migrated
 
     def _apply_loaded(self, data: dict[str, Any]) -> None:
         for section, defaults in DEFAULT_CONFIG.items():
@@ -207,20 +291,31 @@ class ConfigStore:
             llm["baseUrl"] = env["RESKYDIVE_LLM_BASE_URL"].strip().rstrip("/")
         if env.get("RESKYDIVE_LLM_MODEL", "").strip():
             llm["model"] = env["RESKYDIVE_LLM_MODEL"].strip()
+        if env.get("RESKYDIVE_LLM_PROVIDER", "").strip():
+            llm["provider"] = env["RESKYDIVE_LLM_PROVIDER"].strip()
+        if env.get("RESKYDIVE_LLM_PROTOCOL", "").strip():
+            llm["protocol"] = env["RESKYDIVE_LLM_PROTOCOL"].strip()
         if self.voice_env_disabled:
             self._cfg["voice"]["enabled"] = False
         self._normalize()
 
     def _normalize(self) -> None:
         c = self._cfg
-        c["llm"]["baseUrl"] = _str(c["llm"]["baseUrl"]).rstrip("/")
-        c["llm"]["model"] = _str(c["llm"]["model"])
-        c["llm"]["timeoutS"] = int(_clamp(int(c["llm"]["timeoutS"]), 5, 600))
-        c["llm"]["maxTokensFast"] = int(_clamp(int(c["llm"]["maxTokensFast"]), 64, 8192))
-        c["llm"]["maxTokensSlow"] = int(_clamp(int(c["llm"]["maxTokensSlow"]), 64, 16384))
-        c["llm"]["reasoningEffort"] = _str(c["llm"].get("reasoningEffort", ""))
+        llm = c["llm"]
+        if llm.get("provider") not in LLM_PROVIDERS:
+            llm["provider"] = "custom"
+        if llm.get("protocol") not in LLM_PROTOCOLS:
+            llm["protocol"] = "auto"
+        llm["baseUrl"] = _str(llm["baseUrl"]).rstrip("/")
+        llm["model"] = _str(llm["model"])
+        llm["timeoutS"] = int(_clamp(int(llm["timeoutS"]), 5, 600))
+        llm["maxTokensFast"] = int(_clamp(int(llm["maxTokensFast"]), 64, 8192))
+        llm["maxTokensSlow"] = int(_clamp(int(llm["maxTokensSlow"]), 64, 16384))
+        llm["reasoningEffort"] = _str(llm.get("reasoningEffort", ""))
         voice = c["voice"]
-        if voice.get("asrMode") not in ("local", "http"):
+        if voice.get("asrMode") == "http":
+            voice["asrMode"] = "remote"
+        if voice.get("asrMode") not in ASR_MODES:
             voice["asrMode"] = "local"
         lang = _str(voice.get("language", "")).lower()
         if lang == "auto":
@@ -231,11 +326,27 @@ class ConfigStore:
         voice["enabled"] = bool(voice.get("enabled", True)) and not self.voice_env_disabled
         voice["asrEndpoint"] = _str(voice.get("asrEndpoint", ""))
         voice["asrModel"] = _str(voice.get("asrModel", "")) or DEFAULT_ASR_MODEL
+        voice["realtimeEnabled"] = bool(voice.get("realtimeEnabled", False))
+        if voice.get("realtimeProvider") not in REALTIME_PROVIDERS:
+            voice["realtimeProvider"] = "openai"
+        voice["realtimeEndpoint"] = _str(voice.get("realtimeEndpoint", ""))
+        voice["realtimeModel"] = _str(voice.get("realtimeModel", ""))
+        if voice.get("ttsMode") not in TTS_MODES:
+            voice["ttsMode"] = "off"
+        for key in ("ttsEndpoint", "ttsModel", "ttsVoice"):
+            voice[key] = _str(voice.get(key, ""))
         brain = c["brain"]
         brain["screenMaxEdge"] = int(_clamp(int(brain["screenMaxEdge"]), 320, 3840))
         brain["jpegQuality"] = int(_clamp(int(brain["jpegQuality"]), 30, 95))
-        brain["maxSteps"] = int(_clamp(int(brain["maxSteps"]), 1, 100))
+        # Hard product safety limit: no turn may execute more than 20 steps.
+        brain["maxSteps"] = int(_clamp(int(brain["maxSteps"]), 1, 20))
         brain["inactivityLockS"] = int(_clamp(int(brain["inactivityLockS"]), 0, 86400))
+        brain["contextWindowTokens"] = int(_clamp(int(brain.get("contextWindowTokens", 131072)), 4096, 2000000))
+        brain["approvalTimeoutS"] = int(_clamp(int(brain.get("approvalTimeoutS", 120)), 1, 600))
+        browser = c["browser"]
+        browser["enabled"] = bool(browser.get("enabled", True))
+        browser["timeoutS"] = int(_clamp(int(browser.get("timeoutS", 20)), 1, 120))
+        browser["maxPages"] = int(_clamp(int(browser.get("maxPages", 1)), 1, 4))
         if c["appearance"].get("theme") not in ("auto", "dark", "light"):
             c["appearance"]["theme"] = "auto"
         if c["appearance"].get("position") not in ("top", "bottom"):
@@ -244,13 +355,28 @@ class ConfigStore:
             c["shortcut"]["toggle"] = "Alt+Space"
         c["overlay"]["ttl"] = int(_clamp(int(c["overlay"]["ttl"]), 500, 600000))
 
+    def _public_config(self) -> dict[str, Any]:
+        clean = copy.deepcopy(self._cfg)
+        for section, keys in SECRET_FIELDS.items():
+            for key in keys:
+                clean[section][key] = ""
+        return clean
+
     def _save(self) -> None:
         tmp = self.path.with_suffix(".json.tmp")
         try:
-            tmp.write_text(json.dumps(self._cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.write_text(json.dumps(self._public_config(), ensure_ascii=False, indent=2), encoding="utf-8")
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
             os.replace(tmp, self.path)
+            try:
+                os.chmod(self.path, 0o600)
+            except OSError:
+                pass
         except OSError:
-            pass
+            log.exception("无法写入配置 %s", self.path)
 
     # -- public API ---------------------------------------------------------
 
@@ -262,11 +388,18 @@ class ConfigStore:
         with self._lock:
             return bool(self._cfg["voice"]["enabled"]) and not self.voice_env_disabled
 
+    def secrets_backend(self) -> str:
+        if self._secret_store is None:
+            return "unavailable"
+        return self._secret_store.backend
+
     def public(self) -> dict[str, Any]:
         with self._lock:
             c = self._cfg
             return {
                 "llm": {
+                    "provider": c["llm"]["provider"],
+                    "protocol": c["llm"]["protocol"],
                     "baseUrl": c["llm"]["baseUrl"],
                     "model": c["llm"]["model"],
                     "apiKeySet": bool(c["llm"]["apiKey"]),
@@ -279,8 +412,19 @@ class ConfigStore:
                     "asrEndpoint": c["voice"]["asrEndpoint"],
                     "asrModel": c["voice"]["asrModel"],
                     "asrKeySet": bool(c["voice"]["asrKey"]),
+                    "realtimeEnabled": bool(c["voice"]["realtimeEnabled"]),
+                    "realtimeProvider": c["voice"]["realtimeProvider"],
+                    "realtimeEndpoint": c["voice"]["realtimeEndpoint"],
+                    "realtimeModel": c["voice"]["realtimeModel"],
+                    "realtimeKeySet": bool(c["voice"]["realtimeKey"]),
+                    "ttsMode": c["voice"]["ttsMode"],
+                    "ttsEndpoint": c["voice"]["ttsEndpoint"],
+                    "ttsModel": c["voice"]["ttsModel"],
+                    "ttsVoice": c["voice"]["ttsVoice"],
+                    "ttsKeySet": bool(c["voice"]["ttsKey"]),
                 },
                 "brain": dict(c["brain"]),
+                "browser": dict(c["browser"]),
                 "appearance": dict(c["appearance"]),
                 "shortcut": dict(c["shortcut"]),
                 "overlay": dict(c["overlay"]),
@@ -291,6 +435,7 @@ class ConfigStore:
         if not isinstance(patch, dict):
             return []
         changed: list[str] = []
+        secret_updates: dict[str, str] = {}
         with self._lock:
             for section, defaults in DEFAULT_CONFIG.items():
                 incoming = patch.get(section)
@@ -303,7 +448,7 @@ class ConfigStore:
                     value = incoming[key]
                     old = target.get(key)
                     new = old
-                    if key in ("apiKey", "asrKey"):
+                    if key in SECRET_FIELDS.get(section, ()):
                         if value is None:
                             continue
                         if not isinstance(value, str):
@@ -311,6 +456,15 @@ class ConfigStore:
                         if value == "":
                             continue  # empty means "do not change"
                         new = "" if value == SECRET_CLEAR else value.strip()
+                        if new != old:
+                            name = SECRET_KEYS[(section, key)]
+                            if self._secret_store is not None:
+                                try:
+                                    self._secret_store.set(name, new)
+                                except (SecretStoreError, OSError) as exc:
+                                    log.error("无法保存密钥 %s: %s", name, exc)
+                                    continue
+                            secret_updates[name] = new
                     elif key == "enabled" and section == "voice":
                         if isinstance(value, bool):
                             if value and self.voice_env_disabled:
@@ -333,6 +487,8 @@ class ConfigStore:
                         changed.append(f"{section}.{key}")
             if changed:
                 self._normalize()
-                # normalization may fold changes away; recompute changed set conservatively
+                if secret_updates:
+                    # store already contains the new values; nothing else to do here
+                    pass
                 self._save()
         return changed

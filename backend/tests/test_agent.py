@@ -6,7 +6,6 @@ import asyncio
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from app.agent import Agent
 from app.screen import SyntheticScreen
@@ -115,7 +114,9 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
 
         # cursor overlay emitted before the click, in physical pixels
         cursors = [e for e in events if e["type"] == "overlay" and e["op"].get("op") == "cursor"]
-        self.assertTrue(any(c["op"]["x"] == 640 and c["op"]["y"] == 360 and c["op"]["kind"] == "click" for c in cursors))
+        self.assertTrue(
+            any(c["op"]["x"] == 640 and c["op"]["y"] == 360 and c["op"]["kind"] == "click" for c in cursors)
+        )
 
         # the dry-run input saw the click
         self.assertEqual(self.h.input.calls, [("click", 640, 360, "left")])
@@ -156,7 +157,11 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.05)
         # default first response: say + click + done
         self.assertEqual(self.h.input.calls, [("click", 640, 360, "left")])
-        asst = [e["text"] for e in self.h.events if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]]
+        asst = [
+            e["text"]
+            for e in self.h.events
+            if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]
+        ]
         self.assertEqual(asst, ["好的，我来帮你。"])
         self.assertEqual(agent.state, "idle")
         self.assertEqual(self.h.history.list_history()[0]["status"], "done")
@@ -168,7 +173,11 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await agent.wait_idle(10))
         await asyncio.sleep(0.05)
         self.assertEqual([c for c in self.h.fake.calls if c["label"] == "slow"], [])
-        asst = [e["text"] for e in self.h.events if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]]
+        asst = [
+            e["text"]
+            for e in self.h.events
+            if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]
+        ]
         self.assertEqual(asst, ["完成"])
         self.assertEqual(self.h.history.list_history()[0]["status"], "done")
         self.assertEqual(self.h.history.list_history()[0]["assistantText"], "完成")
@@ -189,7 +198,11 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len([c for c in self.h.fake.calls if c["label"] == "fast"]), 3)
         self.assertEqual(len([c for c in self.h.fake.calls if c["label"] == "slow"]), 2)
         self.assertEqual(self.h.input.calls, [("click", 100, 100, "left")])
-        asst = [e["text"] for e in self.h.events if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]]
+        asst = [
+            e["text"]
+            for e in self.h.events
+            if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]
+        ]
         self.assertEqual(asst, ["完成"])
         row = self.h.history.list_history()[0]
         self.assertEqual(row["status"], "done")
@@ -210,7 +223,11 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len([c for c in self.h.fake.calls if c["label"] == "slow"]), 2)
         self.assertEqual(len([c for c in self.h.fake.calls if c["label"] == "fast"]), 2)
         self.assertEqual(self.h.history.list_history()[0]["status"], "done")
-        asst = [e["text"] for e in self.h.events if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]]
+        asst = [
+            e["text"]
+            for e in self.h.events
+            if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]
+        ]
         self.assertEqual(asst, ["完成"])
 
     async def test_overlay_events(self):
@@ -237,10 +254,15 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         row = self.h.history.list_history()[0]
         self.assertEqual(row["status"], "done")
         self.assertEqual(row["steps"], 0)
-        asst = [e["text"] for e in self.h.events if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]]
+        asst = [
+            e["text"]
+            for e in self.h.events
+            if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]
+        ]
         self.assertEqual(asst, ["完成"])
 
     async def test_ask_allow_executes_gated_action(self):
+        self.h.auto_approve = False
         script = {
             "fast": ['ask "允许我点击吗？"\nclick 640 360', 'done "完成"'],
             "slow": [DONE_SLOW],
@@ -252,7 +274,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(event["id"].startswith("ap"))
         self.assertEqual(event["title"], "需要你确认")
         self.assertEqual(event["message"], "允许我点击吗？")
-        self.assertEqual(event["detail"], "click 640 360")
+        self.assertEqual(event["detail"], "1. click 640 360")
         self.assertEqual(agent.state, "approval")
         # nothing was clicked while waiting
         self.assertEqual(self.h.input.calls, [])
@@ -266,10 +288,15 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(detail["actions"][0]["status"], "done")
         self.assertEqual(detail["actions"][1]["status"], "done")
         self.assertEqual(detail["session"]["status"], "done")
-        asst = [e["text"] for e in self.h.events if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]]
+        asst = [
+            e["text"]
+            for e in self.h.events
+            if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]
+        ]
         self.assertEqual(asst, ["完成"])
 
     async def test_ask_deny_skips_action_and_injects_declined(self):
+        self.h.auto_approve = False
         script = {
             "fast": ['ask "允许我点击吗？"\nclick 640 360', 'done "好的，已取消"'],
             "slow": [DONE_SLOW],
@@ -287,7 +314,11 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(click_events), 1)
         self.assertEqual(click_events[0]["status"], "skipped")
         self.assertEqual(click_events[0]["detail"], "用户拒绝了操作")
-        asst = [e["text"] for e in self.h.events if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]]
+        asst = [
+            e["text"]
+            for e in self.h.events
+            if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]
+        ]
         self.assertEqual(asst, ["好的，已取消"])
         # the next fast prompt contained the declined injection
         fast_prompts = [self._prompt_text(m) for label, m in seen if label == "fast"]
@@ -297,25 +328,30 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(detail["session"]["status"], "done")
 
     async def test_ask_timeout_auto_denies(self):
+        self.h.auto_approve = False
         script = {
             "fast": ['ask "允许吗？"\nclick 640 360', 'done "超时了"'],
             "slow": [DONE_SLOW],
         }
-        agent = await self.boot(script)
-        with mock.patch("app.agent.APPROVAL_TIMEOUT_S", 0.15):
-            agent.enqueue_user_text("点击按钮")
-            self.assertTrue(await agent.wait_idle(10))
+        agent = await self.boot(script, brain={"approvalTimeoutS": 0.15})
+        agent.enqueue_user_text("点击按钮")
+        self.assertTrue(await agent.wait_idle(10))
         await asyncio.sleep(0.05)
         self.assertEqual(self.h.input.calls, [])
         notices = [e for e in self.h.events if e["type"] == "notice"]
         self.assertTrue(any("确认超时，已自动拒绝。" in n["message"] for n in notices))
         click_events = [e for e in self.h.events if e["type"] == "action" and e.get("verb") == "click"]
         self.assertEqual(click_events[0]["status"], "skipped")
-        asst = [e["text"] for e in self.h.events if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]]
+        asst = [
+            e["text"]
+            for e in self.h.events
+            if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]
+        ]
         self.assertEqual(asst, ["超时了"])
         self.assertEqual(self.h.history.list_history()[0]["status"], "done")
 
     async def test_stop_during_approval_clears_pending_and_returns_idle(self):
+        self.h.auto_approve = False
         script = {
             "fast": ['ask "允许我点击吗？"\nclick 640 360', 'done "完成"'],
             "slow": [DONE_SLOW],
@@ -384,16 +420,18 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.05)
         self.assertEqual(agent.state, "idle")
         users = [
-            e["text"]
-            for e in self.h.events
-            if e["type"] == "transcript" and e["role"] == "user" and not e["partial"]
+            e["text"] for e in self.h.events if e["type"] == "transcript" and e["role"] == "user" and not e["partial"]
         ]
         self.assertEqual(users, ["原任务", "改成打开计算器"])
         fast_prompts = [self._prompt_text(m) for label, m in seen if label == "fast"]
         self.assertEqual(len(fast_prompts), 2)
         self.assertIn("改成打开计算器", fast_prompts[1])
         self.assertNotIn("改成打开计算器", fast_prompts[0])
-        asst = [e["text"] for e in self.h.events if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]]
+        asst = [
+            e["text"]
+            for e in self.h.events
+            if e["type"] == "transcript" and e["role"] == "assistant" and not e["partial"]
+        ]
         self.assertEqual(asst, ["收到调整"])
         detail = self.h.history.get_detail(agent.session_id)
         self.assertEqual([m["role"] for m in detail["messages"]], ["user", "user", "assistant"])
@@ -435,9 +473,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(agent.state, "locked")
         self.assertTrue(
             await self._wait_for(
-                lambda: any(
-                    e["type"] == "notice" and "已闲置 10 分钟，已锁定" in e["message"] for e in self.h.events
-                )
+                lambda: any(e["type"] == "notice" and "已闲置 10 分钟，已锁定" in e["message"] for e in self.h.events)
             )
         )
         # a user task auto-unlocks and runs
@@ -448,7 +484,9 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("已从闲置锁定恢复" in n for n in notices), notices)
         self.assertEqual(agent.state, "idle")
         self.assertEqual(self.h.history.list_history()[0]["status"], "done")
-        users = [e["text"] for e in self.h.events if e["type"] == "transcript" and e["role"] == "user" and not e["partial"]]
+        users = [
+            e["text"] for e in self.h.events if e["type"] == "transcript" and e["role"] == "user" and not e["partial"]
+        ]
         self.assertEqual(users, ["打开记事本"])
 
     async def test_unlock_message_returns_to_idle(self):

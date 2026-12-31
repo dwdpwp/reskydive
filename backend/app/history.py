@@ -282,10 +282,7 @@ class HistoryStore:
                 "SELECT id,text,kind,source,created_at FROM memory ORDER BY created_at DESC, id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
-        return [
-            {"id": r["id"], "text": r["text"], "kind": r["kind"], "createdAt": r["created_at"]}
-            for r in rows
-        ]
+        return [{"id": r["id"], "text": r["text"], "kind": r["kind"], "createdAt": r["created_at"]} for r in rows]
 
     def clear_memory(self) -> None:
         with self._lock:

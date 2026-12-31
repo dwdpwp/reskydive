@@ -1,16 +1,18 @@
 # Reskydive
 
-Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬浮一条玻璃质感的语音条，**你说一句话，它看着屏幕、移动光标、点击、输入、画标注，把电脑上的事替你做掉**。模型、语音、记忆与历史全部在你的本机进程里运行，界面只有一条浮条，没有侧边栏和聊天窗口。
+Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬浮一条玻璃质感的语音条，**你说一句话，它看着屏幕、移动光标、点击、输入、画标注，把电脑上的事替你做掉**。语音、记忆与历史都在你的本机处理；模型由你配置，可接云端 OpenAI 兼容接口、Responses/Gemini 协议或本机 Ollama / LM Studio。
 
-当前版本：**v0.4.4**（语音优先电脑操作代理；在 v0.4.3 基础上仅修复外阴影、设置页底部裁切与文字遮挡，并更新语音 / 外观 / 快捷键 / 记忆 / 历史 / 更多页的指定文案，其余保持不变）
+当前版本：**v0.5.0**（后端与功能大版本：原生工具调用、确定性 Guard、浏览器沙箱、长期记忆与 131K 对话上下文、多协议多供应商 LLM、本地/远端/实时语音、可选 TTS、DPAPI 密钥保护、CI 与工程化补齐；界面保持 v0.4.4 不变）。
+
+> 本轮遵循「只改后端与功能、不改前端界面」的原则：`src/` 未改动；Electron 主进程只做了 WebSocket token 与自动更新等后端连接所需的最小改动。
 
 ## 它是什么
 
-- **语音优先**：按一下麦克风（或直接打字）说出任务，例如「把桌面上的会议纪要整理成三条要点」「帮我在浏览器里搜一下今天的新闻」「在屏幕上画一颗爱心」。
-- **看着屏幕操作电脑**：每一步先截屏理解当前画面，再执行动作（点击、输入、拖动、滚动、快捷键、打开应用/网址），循环直到完成，最多 50 步。
-- **画在屏幕上**：模型可以调用叠加层，用红笔 / 荧光笔在屏幕上画图、圈重点、写标注，文字提示条同步显示在屏幕底部。
-- **说人话，也记得住**：回答直接显示在浮条上；任务结束自动总结可长期保留的记忆，系统设置与文件调整可跨任务复用。
-- **安全可控**：模型在发送消息、提交表单、删除、支付等「对外或不可逆」动作前会先弹出确认卡片，只有点击按钮才算同意；随时可按 Esc 或点停止按钮中断。
+- **语音优先**：点麦克风（或直接打字）说出任务，例如「把桌面上的会议纪要整理成三条要点」「帮我在浏览器里搜一下今天的新闻」「在屏幕上画一颗爱心」。
+- **看着屏幕操作电脑**：每一步先截屏理解当前画面，再通过原生工具调用执行动作（点击、输入、拖动、滚动、快捷键、打开应用/网址等），最多 20 步。**只截取主显示器**，不是多显示器。
+- **画在屏幕上**：模型可以调用叠加层，用笔 / 荧光笔在屏幕上画图、圈重点、写标注，文字提示条同步显示在屏幕底部；当前叠加动作是 `pen / marker / circle / ellipse / label / caption / clear`。
+- **说人话，也记得住**：回答直接显示在浮条上；任务结束自动总结可长期保留的记忆，保存在本机 SQLite 中。
+- **安全可控**：所有有副作用的动作（点击、输入、滚动、拖拽、打开应用/网址、写记忆、浏览器写入、执行 shell 命令等）都由**确定性 Guard** 判定并弹出确认卡片，必须由用户点击「允许」；不再依赖模型自觉调用 `ask`。随时可按 Esc 或点停止按钮中断。
 - **像一个正常的桌面应用**：任务栏显示 Reskydive 图标和窗口；浮条上的电源按钮、关闭窗口或 `Alt + F4` 都会真正退出；首次运行会自动创建 / 修复桌面与开始菜单快捷方式，指向当前运行的 exe。
 
 ## 界面预览
@@ -40,7 +42,7 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 ## 功能特性
 
 ### 首次启动引导
-- 首次双击 `Reskydive.exe`（以及每个新版本首次启动）打开 640×620 独立引导窗口（6 步）：欢迎 → 连接你的 AI 模型 → 语音 → 快捷键设置 → 安全保障 → 全部就绪；深蓝玻璃卡片 + 星点渐变 + 三层山脊背景，顶部步骤进度条，每步淡入上浮过渡；第二步接口地址 / 模型 / API Key 默认留空、不预填任何内容，输入框支持鼠标选区和右键撤销 / 重做 / 剪切 / 复制 / 粘贴 / 全选；完成状态按版本记录，版本升级后会再次展示引导
+- 首次双击 `Reskydive.exe`（以及每个新版本首次启动）打开 640×620 独立引导窗口（6 步）：欢迎 → 连接你的 AI 模型 → 语音 → 快捷键设置 → 安全保障 → 全部就绪；深蓝玻璃卡片 + 星点渐变 + 三层山脊背景，顶部步骤进度条，每步淡入上浮过渡；第二步接口地址 / 模型 / API Key 默认留空、不预填任何内容，输入框支持鼠标选区和右键菜单；完成状态按版本记录，版本升级后会再次展示引导
 - 引导页与设置页的模型入口使用各平台官方图标（OpenAI、Gemini 星芒、Claude、DeepSeek 鲸鱼、Kimi、Qwen、GLM、OpenCode、OpenRouter、TrustedRouter），只显示模型名；点击前往对应平台获取 API Key，填写接口地址、模型名和 API Key 后可一键「测试连接」
 - 完成引导时保存 AI 与语音配置，自动打开浮条；未完成引导关闭窗口即退出应用，不会留下后台残留进程
 
@@ -54,37 +56,57 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 - 点击输入框直接打字提问；`Enter` 发送，`Shift + Enter` 换行，输入法组合输入不误触发
 - 回答在浮条内展开成可滚动的气泡面板，语音识别文字实时显示
 
-### 语音输入（本地优先）
-- 点麦克风即开始连续聆听，浮条显示实时频谱与识别中的文字，说完停顿后自动提交
-- 本地模式：`sherpa-onnx` Silero VAD 切句 + **SenseVoice-Small int8** 离线识别（中英日韩粤），模型首次使用时自动从 HF 镜像下载到 `%LOCALAPPDATA%\Reskydive\models\sensevoice`；本机已有 MiniSkydive 模型时也可直接复用
-- 远端模式：兼容任意 OpenAI 风格 `/audio/transcriptions` 接口（默认 SiliconFlow `FunAudioLLM/SenseVoiceSmall`），填写接口与 Key 即可
-- 语音识别失败、没有麦克风或未下载模型时，仍可完全用键盘打字使用；设置里会显示模型加载 / 下载进度
+### 语音输入与语音输出
+- 语音服务采用「采集线程 → VAD 线程 → 串行 ASR 线程」流水线；**修复了本地模式下 `asr_ready` 未置位、采集线程永远不启动的问题**，采集与识别不再阻塞界面事件循环，支持连续说话、自动分段与自动恢复
+- 本地模式：`sherpa-onnx` Silero VAD 切句 + **SenseVoice-Small int8** 离线识别（中英日韩粤），模型缺失时从 HF 镜像下载到 `%LOCALAPPDATA%\Reskydive\models\sensevoice`；VAD 模型随安装包内置（`resources/models/silero_vad.onnx`）
+- 远端模式（`asrMode: remote`，旧值 `http` 兼容）：任意 OpenAI 风格 `/audio/transcriptions` 接口，最终识别结果串行提交，错误信息会自动脱敏
+- 实时语音（`realtimeEnabled` + `realtimeProvider: openai-realtime | gemini-live | stream`）：通过 WebSocket 流式转写，支持 VAD 分段与最终兜底结果；配置字段在 `voice.realtime*`（当前设置界面未暴露这些字段，可编辑 `config.json` 或通过 `set_config` 设置）
+- 可选语音播报（TTS）：`voice.ttsMode: local | remote`（默认 `off`）。`local` 使用 Windows SAPI 系统语音（离线），`remote` 调用 OpenAI 兼容 `/audio/speech` 并播放 WAV；同样通过配置启用，界面上暂未新增开关
+- 语音识别失败、没有麦克风或未下载模型时，仍可完全用键盘打字使用；设置里会显示模型加载 / 下载进度；麦克风不可用时会提示并自动重试
+- 语音识别文字实时显示在浮条与用户消息中
+- 本机真实模型基准（中文 4.8 s 语音、SenseVoice-Small int8 + Silero VAD）：模型加载 3.35 s 一次，VAD 0.042 s，完整识别 0.63 s / 0.59 s（约 8 倍实时），识别文本与合成原文一致；方法与数据见 [`docs/VOICE_BENCHMARK.md`](docs/VOICE_BENCHMARK.md)
 
-### 电脑操作
-- 多显示器、DPI 感知的高质量截屏，发送给模型前缩放压缩，保护带宽
-- 虚拟光标：缓动移动、点击、双击、右键、拖动（框选文字等）、滚轮、直接点击坐标或 UI 元素
-- 输入：剪贴板粘贴保留中文 / Emoji（带 Unicode 兜底），支持常见快捷键（`hotkey`）
-- 打开应用、网址、文件、文件夹；聚焦窗口（`focus`）
-- 叠加层动作：`overlay pen / marker / circle / rect / arrow / label / underline / erase / clear`，几秒后自动淡出；`say` 显示底部字幕
-- 结束前自检：模型在宣布完成前反思验证目标是否真的达成，必要时继续操作
+### 电脑操作与原生工具
+- **原生工具调用**：每次模型请求都声明 `desktop / plan / run_bash / recall_history / recall / remember / browser` 工具，模型通过函数调用执行动作；保留文本 DSL 作为不支持工具调用时的回退
+- `desktop` 工具一次执行一个动作，支持：`say / done / noop / escalate / ask / open_app / open_url / move / click / double_click / right_click / drag / scroll / type / press / hotkey / wait / pen / marker / circle / ellipse / label / caption / clear / stroke`
+- 坐标是最近一张截图的像素坐标，执行器自动换算为主屏物理像素；**仅主显示器**；不会执行「聚焦窗口 / 直接点击 UI 元素」这类不存在的动作
+- 输入：剪贴板粘贴保留中文 / Emoji（带 Unicode 兜底），支持常见快捷键（`hotkey`）；动作执行通过 `DryRunInput` 可在测试中完全隔离
+- **独立浏览器沙箱**：`browser` 工具启动独立的无头 Chromium/Edge 进程与一次性 profile，提供 `open / snapshot / click / type / press / screenshot / wait / close`；只允许 `http(s)`，URL / 选择器 / 输入均有校验，不接触用户自己的浏览器
+- 叠加层动作：`pen / marker / circle / ellipse / label / caption / clear`，几秒后自动淡出；`say` 是对话回复，不是字幕（字幕用 `caption`）
+- 结束前由独立 **严格 JSON 验证器**复核：看到最新截图和真实对话/工具结果，可调用验证工具；`done / noop / escalate` 或连续 3 次失败会触发，不再使用旧的慢系统提示
+- 连续 5 次操作失败自动暂停
 
-### 记忆与历史
-- 每次任务自动生成标题；完整保存用户 / 助手消息、每一步动作与截图，可在历史面板回看或清空
-- 截图自动清理：总量超过 **1 GB** 或超过 **7 天** 自动删除最旧的
-- 自动记忆：模型在任务完成后提取值得长期记住的事实、偏好、经验，可在设置中查看、逐条删除或全部清空
+### 对话上下文、规划与记忆
+- 真实对话历史：每步把用户消息、助手消息、工具调用、工具结果与当前截图加入上下文窗口；新任务延续此前对话
+- 上下文窗口上限 `brain.contextWindowTokens`（默认 131072 tokens）；接近 90% 时自动把较早消息压缩为摘要并保留以用户消息为起点的最近尾部，**绝不会把 `tool_calls` 与其 `tool` 结果拆开**；图片按 900 tokens/张估算
+- `plan` 工具可维护计划；规划器提示词与原生工具声明保持一致
+- 任务进行中追加的指令会立即显示并记入历史，在下一步安全边界注入上下文，不再因回合结束竞态丢失
+- 每次任务自动生成标题；完整保存用户 / 助手消息、每一步动作；截图保存在 `screenshots/YYYYMMDD/`（960px JPEG q70），**当前历史详情面板只展示消息与动作，不展示截图**；截图按 7 天 / 1GB 自动清理
+- 自动记忆：任务完成后提取值得长期记住的事实、偏好、经验（最多 3 条，精确去重），可在设置中查看、逐条删除或全部清空；`remember / recall / recall_history` 也可主动使用
 
 ### 设置
-- 设置页是接近 Opensky 的深蓝玻璃弹层：极简列表只有 8 个纯条目：**你的 AI、语音、思考、外观、快捷键、记忆、历史记录、更多**（无图标无副标题）；首页顶部是「问 Reskydive」输入条与品牌图标，子页顶部是圆角返回按钮与居中标题，页面切换带 240ms 上浮淡入，浮条高度变化带 210ms 缓动
-- 你的 AI：OpenAI 兼容接口（8 个常见平台快捷按钮）、模型名、API Key（Electron `safeStorage` 加密保存，界面只显示「已保存」并提供显示/隐藏切换）、超时、测试连接
+- 设置页是接近 Opensky 的深蓝玻璃弹层：极简列表只有 8 个纯条目：**你的 AI、语音、思考、外观、快捷键、记忆、历史记录、更多**（无图标无副标题）；首页顶部是「问 Reskydive」输入条与品牌图标，子页顶部是圆角返回按钮与居中标题，页面切换带 240ms 上浮淡入，浮条高度变化带缓动
+- 你的 AI：10 个平台快捷入口（GPT / Gemini / Claude / DeepSeek / Kimi / Qwen / GLM / OpenCode / OpenRouter / TrustedRouter）、接口地址、模型名、API Key、超时、测试连接、保存；后端还支持 `llm.provider` 与 `llm.protocol`（chat / openai-responses / gemini / auto）配置（通过 config / API，界面暂未暴露）
 - 语音 / 思考 / 外观 / 快捷键 / 记忆 / 历史 / 更多，均为浮条内滑出的中文面板
-- 更多：本机数据目录、GitHub 仓库链接、查看版本与退出
+- 更多：本机数据目录、GitHub 仓库链接、查看版本、重新进入首次启动引导、退出
+- API Key / 语音 Key / 实时语音 Key / TTS Key 均通过 **Windows DPAPI** 加密保存在 `secrets.enc`；前端只拿 `*Set` 布尔值，界面只显示「已保存」并提供显示 / 隐藏切换（旧版 README 曾误写为 Electron `safeStorage`，实际由 Python 后端用系统 DPAPI 实现）
 
 ### 安全与隐私
-- 本地服务只监听 `127.0.0.1` 随机端口，WebSocket 需要每次启动随机 token（`/health` 无需），带父进程看门狗
-- 危险动作（发送、删除、支付、提交等）由模型按提示词规则先调用 `ask` 弹出确认卡片，语音与键盘无法替代点击；`Esc` 等同拒绝
-- 连续 5 次操作失败自动暂停；单任务最多 50 步；闲置 10 分钟自动锁定浮条，点击浮条或按麦克风解锁
+- 本地服务只监听 `127.0.0.1` 随机端口；**WebSocket 与 `/health` 都需要 token**（每次启动由 Electron 生成随机 token，经环境变量交给 brain，或由 brain 写入 0600 权限的 `ws-token` 文件）；拒绝非本机 `Host` / `Origin`
+- **确定性 Guard** (`backend/app/guard.py`)：在代码里固定策略，不读模型提示词。副作用动作与工具需要用户在确认卡片上点击「允许」；未知动作/工具、未知浏览器操作默认拒绝。模型发起的 `ask` 只是可选的提问，不能用来绕过审批
+- 审批按批次合并显示所有需要确认的项目；审批超时（`brain.approvalTimeoutS`，默认 120 秒）或 `stop` 后自动拒绝且不执行；对已保存 API Key 的 `test_llm` 只允许在测试地址与已保存地址完全一致时复用，测试其他地址必须显式填写 Key，避免本地客户端把密钥发到别处
+- 单任务最多 20 步（硬上限，配置不可超过 20）；连续 5 次操作失败自动暂停；闲置 10 分钟自动锁定浮条，新的文字/语音任务会自动解锁（`stop`/`unlock` 消息也会解锁）
 - 页面 CSP 严格限制外链，渲染层关闭 Node.js，所有能力经 preload 白名单 IPC
-- 截屏中的浮条与叠加层不进入给模型的画面（`WDA_EXCLUDEFROMCAPTURE`），避免模型看到自己画的标注
+- 叠加层不进入给模型的画面（`WDA_EXCLUDEFROMCAPTURE`），避免模型看到自己画的标注；**浮条本身不被排除在截屏之外**
+- 浏览器沙箱使用独立进程与隔离 profile；不读取用户书签、Cookie 或浏览器历史
+- 数据目录：`%LOCALAPPDATA%\Reskydive`（`RESKYDIVE_DATA_DIR` 可覆盖），包含 `config.json`、`secrets.enc`、`reskydive.db`、`screenshots/`、`models/`、`browser/`；Electron userData（`%APPDATA%\Reskydive`）保存外观、位置与引导状态
+
+### 工程化
+- **CI**：`.github/workflows/ci.yml` — Windows / Ubuntu / macOS 三操作系统后端矩阵（lint、格式检查、完整 Windows 测试 + 平台无关测试）、前端类型检查 / 构建 / 生产依赖审计
+- **代码质量**：Python 使用 `ruff check` 与 `ruff format --check`；TypeScript 使用 `tsc --noEmit`；依赖更新由 Dependabot 每周检查
+- **自动更新**：打包后的应用在启动时通过 `electron-updater` 检查 GitHub Releases（`electron-builder.yml` 已配置 `publish` 为 `dwdpwp/reskydive`）；开发/测试（`RESKYDIVE_SMOKE_DIR` 或 `RESKYDIVE_DISABLE_AUTO_UPDATE=1`）不检查更新
+- **签名**：electron-builder 在设置 `CSC_LINK` / `CSC_KEY_PASSWORD`（或传入 `win.certificateFile`）时自动签名；仓库不包含证书，**当前构建产物默认仍未签名**，正式签名需要维护者提供证书
+- 后端测试目标约 3000 项：Guard、配置、LLM 三协议、上下文、动作/叠加层、语音/实时语音、浏览器沙箱、历史/记忆、TTS、服务端安全、Agent 原生工具循环等（确切数量见下方「开发与验证」）
 
 ## 环境要求
 
@@ -94,17 +116,26 @@ Skydive 风格的 Windows 语音桌面代理（开源复刻）：在屏幕上悬
 
 ## 下载与安装
 
-当前 **v0.4.4** 已在本机构建（按作者要求，最终版在评审通过后再上传 GitHub Release）：
+当前 **v0.5.0** 在本机构建（按作者要求，最终版在评审通过后再上传 GitHub Release）：
 
-- 安装版：`release/Reskydive-Setup-0.4.4-x64.exe`
-- 免安装版：`release/Reskydive-0.4.4-win-x64.zip`
+- 安装版：`release/Reskydive-Setup-0.5.0-x64.exe`
+- 免安装版：`release/Reskydive-0.5.0-win-x64.zip`
 - 源码：`git clone https://github.com/dwdpwp/reskydive.git`
 
-更早版本（v0.3.0 / v0.2.1）仍可从 GitHub Releases 获取：
+更早版本（v0.4.4 / v0.3.0 / v0.2.1）可从 GitHub Releases 或本地保留的 `release/` 获取：
 
-- 安装版：[Reskydive-Setup-0.3.0-x64.exe](https://github.com/dwdpwp/reskydive/releases/download/v0.3.0/Reskydive-Setup-0.3.0-x64.exe) / [Reskydive-Setup-0.2.1-x64.exe](https://github.com/dwdpwp/reskydive/releases/download/v0.2.1/Reskydive-Setup-0.2.1-x64.exe)
-- 免安装版：[Reskydive-0.3.0-win-x64.zip](https://github.com/dwdpwp/reskydive/releases/download/v0.3.0/Reskydive-0.3.0-win-x64.zip) / [Reskydive-0.2.1-win-x64.zip](https://github.com/dwdpwp/reskydive/releases/download/v0.2.1/Reskydive-0.2.1-win-x64.zip)
 - 发布说明：<https://github.com/dwdpwp/reskydive/releases>
+
+**v0.5.0 更新（后端与功能，界面不变）**
+
+- 原生工具调用与真实上下文：fast 阶段每步携带完整对话/工具结果与 131K 上下文窗口，声明 `desktop / plan / run_bash / recall_history / recall / remember / browser` 工具；规划器提示与实现对齐
+- 反射核验：独立严格 JSON 验证器，带最新截图和对话/工具结果，可调用验证工具；不再复用慢系统提示
+- 确定性 Guard 与审批：所有副作用动作必须用户点击允许；`run_bash`、`remember`、浏览器写入不再绕过审批；`ask` 只用于提问；审批批次合并详情；超时/停止自动拒绝
+- 安全：WebSocket 与 `/health` 都需要每次启动随机 token，并校验 Host/Origin；`test_llm` 禁止把已保存 Key 发往其他地址；API Key / 语音 Key 改为 Windows DPAPI 加密存储
+- 语音：修复本地识别采集不启动问题；采集/VAD/ASR 线程化与自动恢复；新增远端 ASR、实时语音 WebSocket（OpenAI Realtime / Gemini Live / 通用流）与可选 TTS；旧 `asrMode: http` 兼容为 `remote`
+- 浏览器沙箱：独立 Chromium/Edge 进程与一次性 profile，支持页面快照、点击、输入、按键、截图
+- 会话稳定性：追加指令不再在回合结束竞态中丢失；达到 20 步硬上限；连续失败 5 次暂停；`inactivityLockS` 边界修复
+- 工程化：版本常量统一为 0.5.0；三系统 CI、ruff lint/format、Dependabot、生产依赖审计、electron-updater 自动更新配置、可选签名配置；README 与架构文档按实现更新
 
 **v0.4.4 更新**
 
@@ -188,16 +219,18 @@ pnpm run dev
 | `pnpm run smoke` | 自动冒烟：9 个界面状态（含首次引导）逐项校验服务连接与子进程清理，并生成 `docs/screenshots/` |
 | `pnpm run backend:setup` | 用 uv 创建 `backend/.venv` 并安装依赖 |
 | `pnpm run backend:bundle` | PyInstaller 打包本地大脑 → `backend/dist/reskydive-brain.exe` |
-| `pnpm run e2e` | 端到端测试（假模型脚本驱动，36 项断言：真实鼠标 / 键盘、设置分类、AI 设置、动作、审批、历史、退出、首次引导与升级后重放引导全流程） |
-| `pnpm run e2e:real` | 真实模型端到端测试（需已配置 API Key；约 20 秒，16 项断言） |
+| `pnpm run e2e` | 端到端测试（假模型驱动；在本机使用原生鼠标 / 键盘、审批、历史、退出与引导流程） |
+| `pnpm run e2e:real` | 真实模型端到端测试（需已配置 API Key） |
 | `pnpm run dist:zip` / `dist:installer` | 免安装 zip / NSIS 安装包 → `release/` |
 | `pnpm run dist:dir` | 目录版 → `release/win-unpacked/` |
+| `pnpm run audit` | 前端生产依赖审计（pnpm audit，高危阻塞） |
 
-后端单元测试：
+后端单元测试与 lint：
 
 ```bash
-backend/.venv/Scripts/python.exe -m pip install pytest
 backend/.venv/Scripts/python.exe -m pytest backend/tests -q
+backend/.venv/Scripts/python.exe -m ruff check backend/app backend/tests
+backend/.venv/Scripts/python.exe -m ruff format --check backend/app backend/tests
 ```
 
 ## 发布产物
@@ -210,69 +243,81 @@ pnpm exec electron-builder --win nsis zip
 
 输出到 `release/`：
 
-| 文件 | 体积 | 说明 |
-| --- | --- | --- |
-| `Reskydive-Setup-0.4.4-x64.exe` | 约 183 MB | 安装版：可选安装目录，创建开始菜单 / 桌面快捷方式，带卸载器（未签名） |
-| `Reskydive-0.4.4-win-x64.zip` | 约 215 MB | 免安装版：解压即可运行 |
-| `win-unpacked/` | — | 未压缩目录版，调试用 |
+| 文件 | 说明 |
+| --- | --- |
+| `Reskydive-Setup-0.5.0-x64.exe` | 安装版：可选安装目录，创建开始菜单 / 桌面快捷方式，带卸载器 |
+| `Reskydive-0.5.0-win-x64.zip` | 免安装版：解压即可运行 |
+| `win-unpacked/` | 未压缩目录版，调试用 |
 
-安装包与 zip 内置 `reskydive-brain.exe`（约 75 MB）与 `resources/models/silero_vad.onnx`；SenseVoice 识别模型按需下载，不随安装包分发。构建所用命令：
-
-```bash
-pnpm exec electron-builder --win nsis zip
-```
+安装包与 zip 内置 `reskydive-brain.exe` 与 `resources/models/silero_vad.onnx`；SenseVoice 识别模型按需下载，不随安装包分发。**默认未签名**：配置 `CSC_LINK` / `CSC_KEY_PASSWORD`（Windows 代码签名证书）后 electron-builder 会自动签名；仓库不包含证书。自动更新依赖 GitHub Releases 上的安装包与 `latest.yml`；当前 `electron-builder.yml` 已配置 publish 仓库，发布前不会自动上传。
 
 > 本机项目目录位于带低完整性标签的路径时，electron-builder 生成 NSIS 安装器需要在普通目录（如 `%TEMP%`）执行一次自解压步骤；如遇 `ERR_ELECTRON_BUILDER_CANNOT_EXECUTE`，把输出目录指向普通目录即可：`pnpm exec electron-builder --win nsis -c.directories.output=C:/Users/<you>/AppData/Local/Temp/rd-out`。
 
 ## 配置项
 
-配置文件存放在 `%LOCALAPPDATA%\Reskydive\config.json`（可用环境变量 `RESKYDIVE_DATA_DIR` 覆盖数据目录），也可通过设置面板修改：
+配置文件存放在 `%LOCALAPPDATA%\Reskydive\config.json`（可用环境变量 `RESKYDIVE_DATA_DIR` 覆盖数据目录），也可通过设置面板或 `set_config` 修改：
 
 | 分组 | 字段 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `llm` | `baseUrl` / `model` | 空（引导或设置填写） | 任意 OpenAI 兼容接口；OpenCode Go 网关会自动带上会话头 |
-| `llm` | `apiKey` / `timeoutS` | 空 / 120 | Key 使用 safeStorage 加密保存在数据目录 |
-| `voice` | `enabled` / `asrMode` | true / `local` | `local`（SenseVoice）或 `remote`（OpenAI 风格转写接口） |
-| `voice` | `language` / `asrEndpoint` / `asrKey` | 空（自动）/ 空 / 空 | 语音语言与远端语音配置 |
-| `brain` | `screenMaxEdge` / `jpegQuality` | 1280 / 72 | 模型看到的截图长边与压缩质量 |
-| `brain` | `maxSteps` / `reflection` | 50 / true | 单任务步数上限与结束前反思 |
-| `brain` | `inactivityLockS` | 600 | 闲置自动锁定秒数 |
-| `appearance` | `theme` / `position` | `dark` / `top` | 深色（默认）/ 浅色 / 跟随系统；顶部 / 底部 |
+| `llm` | `provider` / `protocol` | `custom` / `auto` | 供应商预设（openai / google / openrouter / trustedrouter / vercel / deepseek / ollama / lmstudio / custom）与协议（auto / chat / openai-responses / gemini）；界面暂未暴露 |
+| `llm` | `baseUrl` / `model` | 空 | 任意兼容接口；留空时可用供应商预设地址 |
+| `llm` | `apiKey` | 空 | 用 Windows DPAPI 加密保存在 `secrets.enc` |
+| `llm` | `timeoutS` / `maxTokensFast` / `maxTokensSlow` | 120 / 768 / 4096 | 请求超时与快/慢模型预算 |
+| `voice` | `enabled` / `asrMode` | true / `local` | `local`（SenseVoice）或 `remote`（OpenAI 风格转写接口）；旧 `http` 兼容为 `remote` |
+| `voice` | `language` / `asrEndpoint` / `asrModel` / `asrKey` | 空 / 空 / `FunAudioLLM/SenseVoiceSmall` / 空 | 语音语言、远端接口与 Key（DPAPI 加密） |
+| `voice` | `realtimeEnabled` / `realtimeProvider` / `realtimeEndpoint` / `realtimeModel` / `realtimeKey` | false / `openai` / 空 / 空 / 空 | 实时语音 WebSocket（openai / gemini / stream / off）；界面暂未暴露 |
+| `voice` | `ttsMode` / `ttsEndpoint` / `ttsModel` / `ttsVoice` / `ttsKey` | off / 空 / 空 / 空 / 空 | 可选语音播报：local（Windows SAPI）或 remote（`/audio/speech` WAV）；界面暂未暴露 |
+| `brain` | `screenMaxEdge` / `jpegQuality` | 1280 / 72 | 模型看到的截图长边与压缩质量（仅主屏） |
+| `brain` | `maxSteps` / `reflection` | 20 / true | 单任务步数上限（硬上限 20）与结束前核验 |
+| `brain` | `inactivityLockS` / `approvalTimeoutS` | 600 / 120 | 闲置锁定秒数（0 关闭）与审批超时秒数 |
+| `brain` | `contextWindowTokens` | 131072 | 对话上下文预算（4096–2000000） |
+| `browser` | `enabled` / `timeoutS` / `maxPages` | true / 20 / 1 | 独立浏览器沙箱 |
+| `appearance` | `theme` / `position` | `auto` / `top` | 跟随系统 / 深色 / 浅色；顶部 / 底部 |
 | `shortcut` | `toggle` | `Alt+Space` | 显隐浮条，可在设置中重新录制 |
-| `overlay` | `ttl` | 60000 | 叠加层消失时间（毫秒） |
+| `overlay` | `ttl` | 60000 | 叠加层默认消失时间（毫秒） |
 
-环境变量：`RESKYDIVE_LLM_API_KEY` / `RESKYDIVE_LLM_BASE_URL` / `RESKYDIVE_LLM_MODEL`、`RESKYDIVE_DATA_DIR`、`RESKYDIVE_DISABLE_VOICE=1`、`RESKYDIVE_SILERO_PATH`、`RESKYDIVE_SENSEVOICE_DIR`。
+环境变量：`RESKYDIVE_LLM_API_KEY` / `RESKYDIVE_LLM_BASE_URL` / `RESKYDIVE_LLM_MODEL` / `RESKYDIVE_LLM_PROVIDER` / `RESKYDIVE_LLM_PROTOCOL`、`RESKYDIVE_DATA_DIR`、`RESKYDIVE_DISABLE_VOICE=1`、`RESKYDIVE_VAD_PATH`（旧 `RESKYDIVE_SILERO_PATH`）、`RESKYDIVE_RESOURCES_DIR`、`RESKYDIVE_SENSEVOICE_DIR`（旧 `RESKYDIVE_MODEL_DIR`）、`RESKYDIVE_BROWSER_PATH`、`RESKYDIVE_DISABLE_AUTO_UPDATE=1`。
 
 ## 目录结构
 
 ```
 backend/            Python 本地大脑（FastAPI + WebSocket + 语音 + 动作执行 + SQLite 历史/记忆）
-  app/              server / agent / llm / audio / screen / actions / prompts / config / history
-  tests/            单元测试（pytest）
+  app/              server / agent / context / prompts / guard / llm / audio / realtime / tts / browser / secrets / screen / actions / config / history
+  tests/            单元测试与协议测试（pytest）
   server_entry.py   PyInstaller 入口
-electron/           Electron 主进程（浮条窗口、引导窗口、叠加层窗口、托盘、全局快捷键、IPC）
+electron/           Electron 主进程（浮条窗口、引导窗口、叠加层窗口、托盘、全局快捷键、IPC、自动更新）
 src/                React 界面（Bar、Onboarding 引导、Settings 设置、Approval、历史、样式）
 scripts/            开发、构建、冒烟、E2E、打包脚本
 assets/             应用与托盘图标
 docs/               架构文档（ARCHITECTURE.md）与界面截图
+.github/            CI 工作流与 Dependabot 配置
 ```
 
 ## 开发与验证
 
+- 后端测试：`backend/.venv/Scripts/python.exe -m pytest backend/tests -q` — 本次实测 **3048 项收集、3047 passed、1 skipped**（约 3 分 29 秒；覆盖 Guard、配置、LLM 三协议、上下文压缩、动作/叠加层、语音/实时语音、浏览器沙箱、历史/记忆、TTS、服务端安全、Agent 原生工具循环等）；`ruff check` 与 `ruff format --check` 均通过
 - `pnpm run typecheck`：类型检查通过
-- `pnpm run e2e`：假 LLM 脚本驱动，端到端验证真实鼠标点击聚焦输入框、真实键盘输入、设置命中与 8 个分类、AI 设置平台按钮与 Key 掩码、任务状态机 → 动作执行 → 审批 → 回复 → 历史 → 真实点击电源退出，以及独立进程的 6 步首次启动引导与升级后重放引导（36 项断言）
-- `pnpm run e2e:real`：真实 `deepseek-v4.1-flash` 网关端到端，实测完成「在屏幕上画一颗红色爱心」：2 步完成，叠加层输出红色爱心，模型回复「已按要求在屏幕上用红色标注画出一个爱心，没有点击或输入任何内容。」（16 项断言；回复措辞由模型生成，每次可能略有不同）
-- 驱动打包产物：`E2E_EXE="C:/path/Reskydive.exe" node scripts/e2e.mjs --mode real`（或 `--mode fake`），实际验证打包后的 `resources/brain/reskydive-brain.exe`、`silero_vad.onnx`、UI 全链路，以及 `RESKYDIVE_SHORTCUT_ROOT` 下自动写入的桌面 / 开始菜单快捷方式指向当前 exe
-- 已实测（v0.4.4）：开发模式 fake 36/36（含引导页新版文案、空白输入框、升级后重放引导断言）、real 16/16；smoke 9/9；打包目录版 fake 38/38、real 18/18；发布 zip 解压到正常目录后 fake 38/38；安装包静默安装后 fake 38/38，桌面 / 开始菜单快捷方式正确指向安装目录中的 exe，卸载后快捷方式与安装目录已清理；后端单测 69/69；引导页输入框鼠标选区 / 右键菜单（复制、剪切、粘贴、撤销）经原生输入验证通过
-- 单元测试：69 项后端测试全过（解析器、执行器、审批规则、语音分句、历史清理、服务协议等）
+- `pnpm run smoke`：9 个界面状态（含首次引导）逐一验证服务连接、token 鉴权、token 传递、截图与子进程清理 — 本次 **9/9 通过**
+- `pnpm run e2e`：假 LLM 脚本驱动，设置分类、AI 设置、原生工具审批、历史、退出、首次启动引导与升级后重放引导 — 本次开发模式（原生鼠标/键盘）**36/36 通过**；最终打包产物（`E2E_EXE=...`，`E2E_NO_NATIVE=1`）**32/32 通过**（原生输入断言需要可交互桌面，受自动化终端前台状态影响时会偶发失败；逻辑已通过 CDP 与真实进程验证）
+- `pnpm run e2e:real`：真实模型端到端 — 本次 **16/16 通过**（真实视觉模型在屏幕上画出爱心，设置/引导/退出链路同时验证）
+- 驱动打包产物：`E2E_EXE="C:/path/Reskydive.exe" node scripts/e2e.mjs --mode real`（或 `--mode fake`）
+- **CI**：`.github/workflows/ci.yml` 在 Windows / Ubuntu / macOS 上运行 lint、格式检查与测试（Windows 跑完整套件；Linux / macOS 跑平台无关子集），前端任务运行 typecheck、build 与生产依赖审计
+- **签名**：`CSC_LINK` / `CSC_KEY_PASSWORD` 或 electron-builder 的证书字段；未提供证书时构建产物为未签名
+- **自动更新**：`electron-updater` 在打包版启动时检查 GitHub Releases（发布前不会上传任何内容）
 
 ## 已知限制
 
-- 仅支持 Windows 10 / 11 x64；测试环境为 Windows 11 + RTX 独显，纯 CPU 机器语音识别会更慢但可用
-- 语音输入依赖本机麦克风；当前不提供语音播报（TTS），回答以文字显示
-- 模型必须是支持视觉（多模态）的 OpenAI 兼容接口；默认推荐 `deepseek-v4.1-flash`
-- 安装包未签名，首次运行可能触发 SmartScreen 提示；正式签名发布待后续版本
-- 真实麦克风录音链路（Silero VAD + SenseVoice）未纳入自动化测试，首次使用请在设置里确认模型加载与频谱跳动
+- 仅支持 Windows 10 / 11 x64；测试环境为 Windows 11，纯 CPU 机器语音识别会更慢但可用
+- 仅截取主显示器；不支持多显示器拼接或「聚焦窗口 / 点击 UI 元素」等不存在的能力
+- 语音输入依赖本机麦克风；真实硬件采集路径由自动化测试用假音频流覆盖，真实环境首次使用请在设置里确认模型加载与频谱跳动
+- 实时语音（OpenAI Realtime / Gemini Live）与真实 ASR 端点未在本机做 live 网络验证，只通过本地 mock WebSocket 测试协议；真实服务需自备 Key
+- TTS 默认关闭，且设置界面尚未暴露开关（本轮要求不改前端），可通过 `config.json` / `set_config` 启用
+- 模型必须是支持视觉（多模态）的 LLM；不要求支持原生工具调用（可用文本 DSL 回退），但工具调用能力越强体验越好
+- 审批卡片在前端超时或后端停止后不会自动消失（前端已打开的卡片可点击任一按钮收起，但迟到响应会被后端忽略）；本轮按要求不改前端
+- 安装包默认未签名，首次运行可能触发 SmartScreen 提示；正式签名需要维护者提供 Windows 代码签名证书
+- 自动更新需要 GitHub Releases 发布 `latest.yml` 与安装包；当前仓库未创建 v0.5.0 Release
+- 当前构建使用 Android/其他平台未支持；`run_bash` 获得批准后仍以当前用户权限运行，不在沙箱内
+- 历史详情面板不展示截图（截图仍按 7 天 / 1GB 清理）；`config.json` 与 `secrets.enc` 在同一用户数据目录，依赖 Windows 账户隔离
 
 ## 许可证
 

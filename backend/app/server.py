@@ -26,18 +26,23 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hmac
 import json
 import logging
-import uuid
 import os
+import secrets as pysecrets
 import sys
 import threading
 import time
+import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import uvicorn
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 
 from . import SERVICE_NAME, VERSION
 from .agent import Agent
@@ -64,6 +69,83 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _ensure_ws_token(data_dir: Any) -> str:
+    """Return the per-launch WebSocket token.
+
+    Electron generates a random token, passes it to the brain through
+    ``RESKYDIVE_WS_TOKEN`` and connects with it.  When the brain is launched
+    standalone (tests / debugging) and no env token is provided, a random token
+    is generated and kept in a 0600 file next to the config so only the current
+    user can read it.
+    """
+    env_token = os.environ.get("RESKYDIVE_WS_TOKEN", "").strip()
+    if env_token:
+        return env_token
+    path = Path(data_dir) / "ws-token"
+    try:
+        existing = path.read_text(encoding="utf-8").strip()
+        if len(existing) >= 32:
+            return existing
+    except OSError:
+        pass
+    token = pysecrets.token_urlsafe(48)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(token + "\n", encoding="utf-8")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        log.info("WS auth token file created at %s", path)
+    except OSError as exc:
+        log.error("无法写入 WS auth token 文件 %s: %s", path, exc)
+    return token
+
+
+def _host_ok(value: str) -> bool:
+    """Accept only loopback Host headers (blocks DNS-rebinding)."""
+    host = (value or "").strip().lower()
+    if not host:
+        return False
+    if host.startswith("["):
+        host = host[1:].split("]", 1)[0]
+    elif host == "::1":
+        return True
+    elif ":" in host:
+        host = host.rsplit(":", 1)[0]
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def _origin_ok(value: str | None) -> bool:
+    """Allow only loopback origins; Node's ws client (Electron) sends none."""
+    if value is None or not value.strip():
+        return True
+    try:
+        parsed = urlsplit(value.strip())
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and parsed.hostname in ("127.0.0.1", "localhost", "::1")
+
+
+def _valid_llm_url(base: str) -> bool:
+    """Validate a user-provided OpenAI-compatible base URL.
+
+    Only http(s) is allowed; credentials in the URL are rejected; plain http
+    is limited to loopback hosts (local models) while remote hosts need https.
+    """
+    try:
+        parsed = urlsplit(base.strip())
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    if parsed.scheme == "http" and parsed.hostname.lower() not in ("127.0.0.1", "localhost", "::1"):
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -169,12 +251,15 @@ class Server:
         agent: Agent | None = None,
         voice: VoiceService | None = None,
         auto_voice: bool = True,
+        auth_token: str | None = None,
     ) -> None:
         self.config = config
         self.history = history
         self.agent = agent
         self.voice = voice
         self.auto_voice = auto_voice
+        self.auth_token = (auth_token or os.environ.get("RESKYDIVE_WS_TOKEN") or "").strip()
+        self.auth_required = True
         self.clients: set[Client] = set()
         self.started_at = time.time()
         self.started = False
@@ -204,6 +289,8 @@ class Server:
                 self._exit_event = None
         if self.config is None:
             self.config = ConfigStore()
+        if not self.auth_token:
+            self.auth_token = _ensure_ws_token(self.config.data_dir)
         if self.history is None:
             self.history = HistoryStore(self.config.data_dir)
         if self.agent is None:
@@ -407,13 +494,17 @@ class Server:
 
     def _hello(self) -> dict[str, Any]:
         cfg = self.config.get() if self.config is not None else {}
-        voice_state = self.voice.voice_info() if self.voice is not None else {
-            "enabled": False,
-            "asrReady": False,
-            "mode": "local",
-            "downloading": None,
-            "error": None,
-        }
+        voice_state = (
+            self.voice.voice_info()
+            if self.voice is not None
+            else {
+                "enabled": False,
+                "asrReady": False,
+                "mode": "local",
+                "downloading": None,
+                "error": None,
+            }
+        )
         shortcut = ""
         try:
             shortcut = str((cfg.get("shortcut") or {}).get("toggle") or "Alt+Space")
@@ -443,6 +534,7 @@ class Server:
             "enabled": False,
             "asrReady": False,
             "mode": "local",
+            "provider": "local",
             "downloading": None,
             "error": None,
         }
@@ -456,9 +548,59 @@ class Server:
     def _error_event(message: str, fatal: bool = False) -> dict[str, Any]:
         return {"type": "error", "message": str(message), "fatal": bool(fatal)}
 
+    # -- authentication ---------------------------------------------------------------
+
+    def _token_from(self, headers: Any, query_token: str = "") -> str:
+        headers = {str(k).lower(): str(v) for k, v in headers.items()}
+        header_token = headers.get("x-reskydive-token", "").strip()
+        if header_token:
+            return header_token
+        auth = headers.get("authorization", "").strip()
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        return str(query_token or "").strip()
+
+    def _authorized(self, headers: Any, query_token: str = "") -> bool:
+        if not self.auth_required:
+            return True
+        presented = self._token_from(headers, query_token)
+        expected = self.auth_token or ""
+        if not expected or not presented:
+            return False
+        return hmac.compare_digest(presented.encode("utf-8"), expected.encode("utf-8"))
+
+    def http_authorized(self, headers: Any, query_params: Any = None) -> bool:
+        try:
+            host = headers.get("host", "")
+        except Exception:
+            host = ""
+        if not _host_ok(str(host or "")):
+            return False
+        token = ""
+        if query_params is not None:
+            token = str(query_params.get("token") or "")
+        return self._authorized(headers, token)
+
     # -- WebSocket endpoint -----------------------------------------------------------
 
     async def handle_websocket(self, ws: WebSocket) -> None:
+        headers = {str(k).lower(): v for k, v in ws.headers.items()}
+        try:
+            host = headers.get("host", "")
+            origin = headers.get("origin")
+            query_token = str(ws.query_params.get("token") or "")
+            if not _host_ok(str(host or "")) or not _origin_ok(origin):
+                log.warning("rejected websocket due to host/origin")
+                await ws.close(code=1008)
+                return
+            if not self._authorized(headers, query_token):
+                log.warning("rejected websocket due to missing/invalid token")
+                await ws.close(code=1008)
+                return
+        except Exception:
+            log.exception("websocket auth failed")
+            await ws.close(code=1011)
+            return
         await ws.accept()
         client = Client(ws)
         client.owner = self  # type: ignore[attr-defined]
@@ -646,52 +788,36 @@ class Server:
         self._send(client, {"type": "test_result", "ok": ok, "message": message})
 
     async def test_llm(self, msg: dict[str, Any]) -> tuple[bool, str]:
+        """Test an LLM endpoint without ever exfiltrating the saved key.
+
+        The saved API key is only reused when the tested base URL is identical
+        to the saved base URL.  Any other address must be supplied with its own
+        explicit key by the caller.
+        """
         if is_fake_mode():
             return True, "连接成功（模拟模式，0 ms）"
         cfg = self.config.get() if self.config is not None else {}
         llm = cfg.get("llm") or {}
-        base = str(msg.get("baseUrl") or llm.get("baseUrl") or "").strip().rstrip("/")
+        stored_base = str(llm.get("baseUrl") or "").strip().rstrip("/")
+        stored_key = str(llm.get("apiKey") or "")
+        explicit_base = str(msg.get("baseUrl") or "").strip().rstrip("/")
+        base = explicit_base or stored_base
         model = str(msg.get("model") or llm.get("model") or "").strip()
-        key = msg.get("apiKey")
-        if not isinstance(key, str) or not key or key == "__clear__":
-            key = str(llm.get("apiKey") or "")
+        explicit_key = msg.get("apiKey")
+        explicit_key = explicit_key.strip() if isinstance(explicit_key, str) else ""
+        if explicit_key == "__clear__":
+            explicit_key = ""
         if not base or not model:
             return False, "请先配置 Base URL 和模型名称"
-        url = base + "/chat/completions"
-        headers = {"Content-Type": "application/json"}
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
-        if "opencode.ai" in base.lower() or str(key).startswith("oc_sk_"):
-            sid = "ses_reskydive_" + uuid.uuid4().hex[:16]
-            headers["x-opencode-session"] = sid
-            headers["X-SkyDive-Session-Id"] = sid
-        payload = {
-            "model": model,
-            "messages": [{"role": "user", "content": "ping"}],
-            "max_tokens": 8,
-            "stream": False,
-        }
-        import httpx
-
-        started = time.perf_counter()
-        try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as hc:
-                resp = await hc.post(url, headers=headers, json=payload)
-        except Exception as exc:  # noqa: BLE001
-            return False, f"连接失败：{type(exc).__name__}: {exc}"
-        elapsed = int((time.perf_counter() - started) * 1000)
-        if resp.status_code == 200:
-            try:
-                body = resp.json()
-                if isinstance(body, dict) and body.get("error"):
-                    err = body["error"]
-                    detail = err.get("message") if isinstance(err, dict) else str(err)
-                    return False, f"连接失败：{detail}"[:300]
-            except ValueError:
-                pass
-            return True, f"连接成功（{elapsed} ms）"
-        snippet = resp.text[:200].replace("\n", " ")
-        return False, f"连接失败（HTTP {resp.status_code}）：{snippet}"
+        if not _valid_llm_url(base):
+            return False, "接口地址必须是有效的 http(s) URL，且不能包含用户名或密码（本机地址可用 http）"
+        if explicit_base and explicit_base != stored_base:
+            if not explicit_key:
+                return False, "测试其他接口地址时必须显式填写 API Key"
+            key = explicit_key
+        else:
+            key = explicit_key or stored_key
+        return await _probe_llm(base, model, key, llm)
 
     @staticmethod
     def _safe_int(value: Any, default: int) -> int:
@@ -717,6 +843,60 @@ class Server:
 # ---------------------------------------------------------------------------
 
 
+async def _probe_llm(base: str, model: str, key: str, llm_cfg: dict[str, Any]) -> tuple[bool, str]:
+    """Probe an LLM endpoint with explicit credentials (never reads saved keys)."""
+    provider = str(llm_cfg.get("provider") or "custom")
+    protocol = str(llm_cfg.get("protocol") or "auto")
+    try:
+        from .llm import LLMClient
+
+        client = LLMClient(
+            {
+                **llm_cfg,
+                "baseUrl": base,
+                "model": model,
+                "apiKey": key,
+                "provider": provider,
+                "protocol": protocol,
+            }
+        )
+        test_fn = getattr(client, "test_connection", None)
+        if callable(test_fn):
+            return await test_fn(base_url=base, model=model, api_key=key, protocol=protocol, provider=provider)
+    except Exception:
+        log.exception("llm test_connection failed; falling back to raw probe")
+    import httpx
+
+    url = base + "/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    if "opencode.ai" in base.lower() or key.startswith("oc_sk_"):
+        sid = "ses_reskydive_" + uuid.uuid4().hex[:16]
+        headers["x-opencode-session"] = sid
+        headers["X-SkyDive-Session-Id"] = sid
+    payload = {"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 8, "stream": False}
+    started = time.perf_counter()
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as hc:
+            resp = await hc.post(url, headers=headers, json=payload)
+    except Exception as exc:  # noqa: BLE001
+        return False, f"连接失败：{type(exc).__name__}: {exc}"[:300]
+    elapsed = int((time.perf_counter() - started) * 1000)
+    if resp.status_code == 200:
+        try:
+            body = resp.json()
+            if isinstance(body, dict) and body.get("error"):
+                err = body["error"]
+                detail = err.get("message") if isinstance(err, dict) else str(err)
+                return False, f"连接失败：{detail}"[:300]
+        except ValueError:
+            pass
+        return True, f"连接成功（{elapsed} ms）"
+    snippet = resp.text[:200].replace("\n", " ")
+    return False, f"连接失败（HTTP {resp.status_code}）：{snippet}"
+
+
 def create_app(server: Server | None = None) -> FastAPI:
     srv = server if server is not None else Server()
 
@@ -739,7 +919,9 @@ def create_app(server: Server | None = None) -> FastAPI:
     application.state.server = srv
 
     @application.get("/health")
-    async def health() -> dict[str, Any]:
+    async def health(request: Request) -> Any:
+        if not srv.http_authorized(request.headers, request.query_params):
+            return JSONResponse({"detail": "unauthorized"}, status_code=401)
         return srv.health()
 
     @application.websocket("/v1/session")
