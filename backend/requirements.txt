@@ -1,6 +1,6 @@
 # Runtime dependencies of the Reskydive local brain (v0.2 speech/vision computer-use).
 # Install with: uv pip install -r requirements.txt --python .venv\Scripts\python.exe
-fastapi==0.170.0
+fastapi==0.170.1
 uvicorn==0.58.0
 websockets==17.4
 httpx>=0.27
