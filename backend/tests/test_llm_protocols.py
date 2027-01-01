@@ -376,13 +376,16 @@ def test_chat_complete_missing_model_is_config_error(server: ScriptedServer):
     assert server.requests == []
 
 
-def test_chat_complete_missing_api_key_is_config_error(server: ScriptedServer):
-    client = make_client(server, api_key="")
+def test_chat_complete_missing_api_key_is_config_error():
+    from tests.test_llm_support import DictStore
+
+    # A remote provider still requires a key. Loopback/local providers
+    # (Ollama/LM Studio) are allowed to omit it; tested separately.
+    client = LLMClient(DictStore(make_config(base_url="https://api.example.com/v1", api_key="")))
     with pytest.raises(LLMError) as excinfo:
         run(client.complete([{"role": "user", "content": "x"}]))
     assert excinfo.value.kind == "config"
     assert "API Key" in str(excinfo.value)
-    assert server.requests == []
 
 
 def test_chat_complete_missing_base_url_is_config_error():

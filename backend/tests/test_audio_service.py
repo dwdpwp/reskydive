@@ -1383,7 +1383,9 @@ class CaptureErrorTests(_AsyncVoiceTest):
             stream_factory=factory,
             realtime_factory=_wire_realtime(esc_holder),
         )
-        svc._capture_retry_delays = (0.05,)
+        # Keep the first failure visible long enough for wait_error to observe
+        # it; a 0.05s retry could recover before the poll runs under load.
+        svc._capture_retry_delays = (0.75,)
         await svc.start()
         await self.wait_error(c)
         ok = await wait_until(
@@ -1985,6 +1987,166 @@ class BenchmarkTests(_AsyncVoiceTest):
             f"\n[bench] 5s audio with 50ms partial inference: processed in {elapsed:.3f}s, "
             f"{rec.partial_calls} partial calls, max concurrency {rec.max_active}"
         )
+
+
+class ExternalPlaybackTests(_AsyncVoiceTest):
+    """TTS/external playback mutes microphone input without touching the device."""
+
+    async def test_local_discards_audio_while_muted_and_resumes(self) -> None:
+        svc, c, stream, vad, rec, factory = await self.start_local()
+        self.assertFalse(svc.is_externally_muted)
+        svc.set_external_playback(True)
+        self.assertTrue(svc.is_externally_muted)
+        self.assertEqual(svc.external_playback_reason, "tts")
+        stream.feed(*_frames(speech_bytes(10)))
+        stream.feed(*_frames(silence_bytes(END_SILENCE_FRAMES)))
+        self.assertTrue(await wait_until(lambda: stream.reads == 10 + END_SILENCE_FRAMES, timeout=3.0))
+        await asyncio.sleep(0.15)
+        self.assertEqual(c.snapshot("partials"), [])
+        self.assertEqual(c.snapshot("finals"), [])
+        self.assertEqual(rec.partial_calls, 0)
+        self.assertEqual(rec.final_calls, 0)
+        self.assertFalse(svc._speaking)
+
+        svc.set_external_playback(False)
+        self.assertFalse(svc.is_externally_muted)
+        stream.feed(*_frames(speech_bytes(10)))
+        self.assertTrue(await wait_until(lambda: bool(c.snapshot("partials")), timeout=3.0))
+        stream.feed(*_frames(silence_bytes(END_SILENCE_FRAMES)))
+        self.assertTrue(await wait_until(lambda: c.snapshot("finals") == ["最终文本"], timeout=3.0))
+        self.assertEqual(rec.final_calls, 1)
+        self.assertEqual(rec.final_lengths, [(10 + END_SILENCE_FRAMES) * FRAME_BYTES])
+
+    async def test_mute_mid_utterance_resets_state_and_drops_pending_final(self) -> None:
+        svc, c, stream, vad, rec, factory = await self.start_local()
+        stream.feed(*_frames(speech_bytes(10)))
+        self.assertTrue(await wait_until(lambda: bool(c.snapshot("partials")), timeout=3.0))
+        self.assertTrue(await wait_until(lambda: svc._speaking, timeout=1.0))
+        partials_before = len(c.snapshot("partials"))
+        svc.set_external_playback(True)
+        self.assertFalse(svc._speaking)
+        self.assertIsNone(svc._active_utt_id)
+        stream.feed(*_frames(silence_bytes(END_SILENCE_FRAMES)))
+        self.assertTrue(await wait_until(lambda: stream.reads == 10 + END_SILENCE_FRAMES, timeout=3.0))
+        await asyncio.sleep(0.2)
+        self.assertEqual(c.snapshot("finals"), [])
+        self.assertEqual(rec.final_calls, 0)
+        self.assertEqual(len(c.snapshot("partials")), partials_before)
+
+        svc.set_external_playback(False)
+        stream.feed(*_frames(speech_bytes(10)))
+        self.assertTrue(await wait_until(lambda: len(c.snapshot("partials")) > partials_before, timeout=3.0))
+        stream.feed(*_frames(silence_bytes(END_SILENCE_FRAMES)))
+        self.assertTrue(await wait_until(lambda: c.snapshot("finals") == ["最终文本"], timeout=3.0))
+        self.assertEqual(rec.final_calls, 1)
+        self.assertEqual(rec.final_lengths, [(10 + END_SILENCE_FRAMES) * FRAME_BYTES])
+
+    async def test_http_asr_ignores_audio_during_external_playback(self) -> None:
+        client = FakeHttpClient()
+        factory = StreamFactory()
+        svc, c = self.make_service(
+            {"asrMode": "http", "asrEndpoint": "https://asr.example/v1"},
+            vad=ThresholdVad(),
+            http_factory=lambda e, m, k: client,
+            stream_factory=factory,
+        )
+        await svc.start()
+        self.assertTrue(await wait_until(lambda: svc.asr_ready and bool(factory.created)))
+        stream = factory.created[0]
+        svc.set_external_playback(True)
+        stream.feed(*_frames(speech_bytes(10) + silence_bytes(END_SILENCE_FRAMES)))
+        self.assertTrue(await wait_until(lambda: stream.reads == 10 + END_SILENCE_FRAMES, timeout=3.0))
+        await asyncio.sleep(0.15)
+        self.assertEqual(client.calls, 0)
+        self.assertEqual(c.snapshot("finals"), [])
+        svc.set_external_playback(False)
+        stream.feed(*_frames(speech_bytes(10) + silence_bytes(END_SILENCE_FRAMES)))
+        self.assertTrue(await wait_until(lambda: c.snapshot("finals") == ["远程1"], timeout=3.0))
+        self.assertEqual(client.calls, 1)
+
+    async def test_realtime_ignores_audio_and_late_events_during_mute(self) -> None:
+        svc, c, stream, esc, factory = await self.start_realtime(final_timeout=0.5)
+        stream.feed(*_frames(speech_bytes(10) + silence_bytes(END_SILENCE_FRAMES)))
+        self.assertTrue(await wait_until(lambda: esc.commits == 1, timeout=3.0))
+        total = (10 + END_SILENCE_FRAMES) * FRAME_BYTES
+        self.assertTrue(await wait_until(lambda: sum(len(x) for x in esc.sent) == total, timeout=3.0))
+        svc.set_external_playback(True)
+        # Late server events for the pre-mute utterance are discarded.
+        esc.on_final("旧文本")
+        esc.on_partial("旧片段")
+        # New microphone frames during TTS are dropped, never sent upstream.
+        stream.feed(*_frames(speech_bytes(10) + silence_bytes(END_SILENCE_FRAMES)))
+        self.assertTrue(await wait_until(lambda: stream.reads == 2 * (10 + END_SILENCE_FRAMES), timeout=3.0))
+        await asyncio.sleep(0.3)
+        self.assertEqual(c.snapshot("finals"), [])
+        self.assertEqual(c.snapshot("partials"), [])
+        self.assertEqual(esc.commits, 1)
+        self.assertEqual(sum(len(x) for x in esc.sent), total)
+
+        svc.set_external_playback(False)
+        # Late events after resume but before a fresh utterance stay dropped.
+        esc.on_final("旧文本迟到")
+        esc.on_partial("旧片段迟到")
+        await asyncio.sleep(0.1)
+        self.assertEqual(c.snapshot("finals"), [])
+        self.assertEqual(c.snapshot("partials"), [])
+        stream.feed(*_frames(speech_bytes(10) + silence_bytes(END_SILENCE_FRAMES)))
+        self.assertTrue(
+            await wait_until(
+                lambda: esc.commits == 2 and sum(len(x) for x in esc.sent) > total,
+                timeout=3.0,
+            )
+        )
+        esc.on_partial("新片段")
+        esc.on_final("新文本")
+        self.assertTrue(await wait_until(lambda: c.snapshot("finals") == ["新文本"], timeout=3.0))
+        self.assertEqual(c.snapshot("partials"), ["新片段"])
+        await asyncio.sleep(0.25)
+        self.assertEqual(c.snapshot("finals"), ["新文本"])
+
+    async def test_external_playback_state_survives_service_restart(self) -> None:
+        factory = StreamFactory()
+        svc, c = self.make_service({}, vad=ThresholdVad(), recognizer=FakeRecognizer(), stream_factory=factory)
+        svc.set_external_playback(True, reason="tts")
+        await svc.start()
+        self.assertTrue(
+            await wait_until(lambda: svc.asr_ready and len(factory.created) == 1 and factory.created[0].started)
+        )
+        self.assertTrue(svc.is_externally_muted)
+        stream = factory.created[0]
+        stream.feed(*_frames(speech_bytes(10) + silence_bytes(END_SILENCE_FRAMES)))
+        self.assertTrue(await wait_until(lambda: stream.reads == 10 + END_SILENCE_FRAMES, timeout=3.0))
+        await asyncio.sleep(0.1)
+        self.assertEqual(c.snapshot("finals"), [])
+        await svc.stop()
+        self.assertTrue(svc.is_externally_muted)
+        await svc.start()
+        self.assertTrue(
+            await wait_until(lambda: svc.asr_ready and len(factory.created) == 2 and factory.created[1].started)
+        )
+        stream2 = factory.created[1]
+        stream2.feed(*_frames(speech_bytes(10) + silence_bytes(END_SILENCE_FRAMES)))
+        self.assertTrue(await wait_until(lambda: stream2.reads == 10 + END_SILENCE_FRAMES, timeout=3.0))
+        await asyncio.sleep(0.1)
+        self.assertEqual(c.snapshot("finals"), [])
+        svc.set_external_playback(False)
+        stream2.feed(*_frames(speech_bytes(10) + silence_bytes(END_SILENCE_FRAMES)))
+        self.assertTrue(await wait_until(lambda: c.snapshot("finals") == ["最终文本"], timeout=3.0))
+
+    async def test_set_external_playback_is_idempotent_and_thread_safe(self) -> None:
+        svc, c = self.make_service({}, vad=ThresholdVad(), recognizer=FakeRecognizer(), stream_factory=StreamFactory())
+        svc.set_external_playback(True)
+        epoch = svc._mute_epoch
+        svc.set_external_playback(True, reason="other")
+        self.assertEqual(svc._mute_epoch, epoch)
+        self.assertEqual(svc.external_playback_reason, "other")
+        worker = threading.Thread(target=svc.set_external_playback, args=(False,), kwargs={"reason": "done"})
+        worker.start()
+        worker.join(2.0)
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(svc.is_externally_muted)
+        self.assertGreater(svc._mute_epoch, epoch)
+        await svc.stop()
 
 
 if __name__ == "__main__":

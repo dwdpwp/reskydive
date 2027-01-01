@@ -49,6 +49,7 @@ from .config import ConfigStore
 from .context import ContextWindow
 from .guard import APPROVAL, GuardBatch, GuardDecision, GuardItem, approval_message, evaluate
 from .history import HistoryStore, now_ms
+from .input_guard import InputGuard, InputGuardError, action_kind
 from .llm import (
     FakeBackend,
     LLMClient,
@@ -58,6 +59,7 @@ from .llm import (
     parse_tool_calls,
     user_content,
 )
+from .proactive import ProactiveWatcher
 from .prompts import (
     DESKTOP_TOOL_ACTIONS,
     FAST_SYSTEM,
@@ -79,6 +81,7 @@ APPROVAL_TIMEOUT_S = 120.0
 MAX_CONSECUTIVE_FAILURES = 5
 STEER_REQUEST_PREFIX = "\n\n[用户追加指令] "
 MAX_REFLECTION_TOOL_ROUNDS = 4
+MAX_ACTIONS_PER_STEP = 8
 MAX_TOOL_RESULT_CHARS = 6000
 
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
@@ -232,15 +235,36 @@ def _tool_raw(name: str, args: dict[str, Any]) -> str:
         )
     if name == "browser":
         action = str(args.get("action") or "").strip().lower()
-        extra = ""
-        if args.get("url"):
-            extra = " " + str(args.get("url"))
-        elif args.get("selector"):
-            extra = " " + str(args.get("selector"))
-        elif args.get("key"):
-            extra = " " + str(args.get("key"))
-        return f"browser {action}{extra}"
+        parts = [f"browser {action}".strip()]
+        if args.get("url") not in (None, ""):
+            parts.append(str(args.get("url")))
+        if args.get("selector") not in (None, ""):
+            parts.append(str(args.get("selector")))
+        if args.get("text") is not None:
+            parts.append("text=" + json.dumps(str(args.get("text")), ensure_ascii=False))
+        if args.get("key") not in (None, ""):
+            parts.append("key=" + str(args.get("key")))
+        if args.get("path") not in (None, ""):
+            parts.append("path=" + str(args.get("path")))
+        if args.get("ms") not in (None, ""):
+            parts.append("ms=" + str(args.get("ms")))
+        return " ".join(p for p in parts if p)
     return f"{name} {json.dumps(args, ensure_ascii=False)}"
+
+
+def _without_effect(args: dict[str, Any]) -> dict[str, Any]:
+    """Drop the guard-only ``effect`` hint before passing args to a tool."""
+    if not isinstance(args, dict):
+        return {}
+    if "effect" not in args:
+        return args
+    return {k: v for k, v in args.items() if k != "effect"}
+
+
+def _is_executable_entry(entry: Any) -> bool:
+    """Whether an entry counts towards the per-step executable-action cap."""
+    guard = getattr(entry, "guard", None)
+    return not (guard is not None and guard.kind in ("text", "question"))
 
 
 def _guard_kind(action: ParsedAction) -> str:
@@ -542,6 +566,7 @@ class Agent:
         fake_llm: FakeBackend | None = None,
         emitter: Callable[[dict], Any] | None = None,
         input_backend: BaseInput | None = None,
+        input_guard: Any | None = None,
     ) -> None:
         self.config = config
         self.history = history if history is not None else HistoryStore(config.data_dir)
@@ -565,6 +590,9 @@ class Agent:
             llm = LLMClient(config, fake_backend=fake)
         self.llm = llm
         self.fake_mode = bool(getattr(self.llm, "fake", False))
+        self._input_guard_injected = input_guard is not None
+        self.input_guard: Any = input_guard if input_guard is not None else InputGuard()
+        self._input_target_error = ""
 
         self._emitter = emitter
         self.broadcast: Callable[[dict], Any] | None = None
@@ -612,6 +640,10 @@ class Agent:
         self._browser_sandbox: Any | None = None
         self._tts: Any | None = None
         self._tts_task: asyncio.Task | None = None
+        self._voice: Any | None = None
+        self._voice_gate_depth = 0
+        self._proactive: ProactiveWatcher | None = None
+        self._early_partial_started = False
         self._shutting_down = False
 
         # Public state --------------------------------------------------------
@@ -631,9 +663,23 @@ class Agent:
             self._pump = asyncio.create_task(self._out_loop(), name="agent-out")
         if self._cleanup_task is None or self._cleanup_task.done():
             self._cleanup_task = asyncio.create_task(self._cleanup_loop(), name="agent-cleanup")
+        if self._proactive is None:
+            self._proactive = ProactiveWatcher(
+                self.screen.capture,
+                self._on_proactive_change,
+                can_watch=self._can_proactive_watch,
+            )
+        self._sync_proactive_config()
+        self._proactive.start()
 
     async def shutdown(self) -> None:
         self._shutting_down = True
+        if self._proactive is not None:
+            try:
+                await self._proactive.stop()
+            except Exception:
+                pass
+            self._proactive = None
         await self.cancel_current("shutdown")
         tasks = [self._worker, self._pump, self._cleanup_task]
         for task in tasks:
@@ -703,7 +749,8 @@ class Agent:
 
     async def _handle_user_text(self, text: str) -> None:
         self._last_activity = time.time()
-        self._stop_tts()
+        self._early_partial_started = False
+        await self._stop_tts()
         if self.state == "locked":
             self.set_state("idle", "已从闲置锁定恢复")
             self._emit_notice("已从闲置锁定恢复")
@@ -861,9 +908,28 @@ class Agent:
         self._emit({"type": "audio", "rms": round(float(level), 4), "level": round(float(level), 4)})
 
     def publish_user_partial(self, text: str) -> None:
-        """Publish/refresh the pending user transcript (partial)."""
+        """Publish/refresh the pending user transcript (partial).
+
+        When ``voice.earlyPartial`` is enabled and the agent is idle, a stable
+        partial (at least 8 characters) may start a speculative turn; the final
+        transcript then arrives as a steering instruction (see README/METHOD).
+        Guard still requires approval for every side effect.
+        """
         tid = self.peek_user_transcript_id()
         self._emit_transcript(tid, "user", text, True)
+        clean = str(text or "").strip()
+        if not self._early_partial_enabled() or self._early_partial_started:
+            return
+        if len(clean) < 8 or self.busy or self.state not in ("idle", "listening"):
+            return
+        task = self._current_task
+        if task is not None and not task.done():
+            return
+        if self._pending_steers:
+            return
+        self._early_partial_started = True
+        log.info("early partial starting speculative turn: %s", clean[:80])
+        self._start_turn(clean, announce=True)
 
     def publish_voice_state(self, **fields: Any) -> None:
         payload = {"type": "voice"}
@@ -874,11 +940,47 @@ class Agent:
     # Optional assistant speech (TTS) — off by default
     # ------------------------------------------------------------------
 
-    def _stop_tts(self) -> None:
-        task = self._tts_task
-        self._tts_task = None
+    def attach_voice(self, voice: Any | None) -> None:
+        """Inject the shared VoiceService so TTS can mute microphone capture."""
+        self._voice = voice
+
+    def _voice_playback_gate(self, active: bool) -> None:
+        voice = self._voice
+        if voice is None:
+            return
+        try:
+            if active:
+                self._voice_gate_depth += 1
+                if self._voice_gate_depth == 1:
+                    voice.set_external_playback(True, reason="tts")
+            else:
+                self._voice_gate_depth = max(0, self._voice_gate_depth - 1)
+                if self._voice_gate_depth == 0:
+                    voice.set_external_playback(False, reason="tts")
+        except Exception:
+            log.exception("failed to toggle voice playback gate")
+
+    async def _stop_tts(self) -> None:
+        task, self._tts_task = self._tts_task, None
+        client = self._tts
+        if client is not None:
+            try:
+                await client.stop()
+            except Exception:
+                log.exception("failed to stop TTS")
         if task is not None and not task.done():
             task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    def _early_partial_enabled(self) -> bool:
+        try:
+            voice = (self.config.get() or {}).get("voice") or {}
+        except Exception:
+            return False
+        return bool(voice.get("earlyPartial", False))
 
     def _tts_mode(self) -> str:
         try:
@@ -894,10 +996,20 @@ class Agent:
         clean = str(text or "").strip()
         if not clean:
             return
-        self._stop_tts()
+        client = self._tts
+        if client is not None:
+            try:
+                client.request_stop()
+            except Exception:
+                pass
+        task = self._tts_task
+        self._tts_task = None
+        if task is not None and not task.done():
+            task.cancel()
         self._tts_task = asyncio.create_task(self._speak_text(clean), name="agent-tts")
 
     async def _speak_text(self, text: str) -> None:
+        self._voice_playback_gate(True)
         try:
             if self._tts is None:
                 from .tts import TTSClient
@@ -909,6 +1021,8 @@ class Agent:
         except Exception as exc:  # noqa: BLE001 - voice output must never break a turn
             log.info("TTS unavailable: %s", exc)
             self._emit_notice(str(exc), "warn")
+        finally:
+            self._voice_playback_gate(False)
 
     # ------------------------------------------------------------------
     # Turn lifecycle
@@ -1011,7 +1125,9 @@ class Agent:
     async def cancel_current(self, reason: str = "stop") -> None:
         """Cancel the running turn/task (if any) and return to idle."""
         self._pending_steers.clear()
-        self._stop_tts()
+        self._early_partial_started = False
+        self._end_input_guard()
+        await self._stop_tts()
         task = self._current_task
         if task is not None and not task.done():
             task.cancel()
@@ -1082,6 +1198,8 @@ class Agent:
         finally:
             self._finalize_turn(status or "failed")
             self._current_task = None
+            if status not in ("stopped", "failed") and not self._shutting_down:
+                self._spawn_bg(self._idle_context_maintenance())
 
     def _finalize_turn(self, status: str) -> None:
         self._pending_approval = None
@@ -1119,11 +1237,143 @@ class Agent:
     # ------------------------------------------------------------------
 
     def _sync_context_config(self) -> None:
-        limit = _safe_int(self._brain().get("contextWindowTokens"), 131072)
+        brain = self._brain()
+        limit = _safe_int(brain.get("contextWindowTokens"), 131072)
         limit = max(2048, limit)
         if limit != self.context.limit_tokens:
             self.context.limit_tokens = limit
+        self.context.set_rollover_ratio(_safe_int(brain.get("contextRolloverPct"), 85) / 100.0)
         self.context.set_system(FAST_SYSTEM)
+
+    async def _idle_context_maintenance(self) -> None:
+        """Idle rollover at 85% + best-effort provider prefix prefill."""
+        if self._shutting_down or self.state != "idle":
+            return
+        self._sync_context_config()
+        if not self.context.should_rollover():
+            return
+        if not self.context.rollover():
+            return
+        brain = self._brain()
+        if not _as_bool(brain.get("prefillOnRollover"), True):
+            return
+        if not self.fake_mode:
+            await self._prefill_context()
+
+    async def _prefill_context(self) -> None:
+        if self._shutting_down or self.state != "idle" or not self.context.needs_prefill:
+            return
+        task = self._current_task
+        if task is not None and not task.done():
+            return
+        if self.fake_mode:
+            self.context.mark_prefilled()
+            return
+        try:
+            await self.llm.complete(
+                self.context.snapshot(FAST_SYSTEM),
+                max_tokens=1,
+                label="fast",
+                tools=TOOL_DEFINITIONS,
+                tool_choice="auto",
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - cache warming is best effort
+            log.info("context prefill failed: %s", exc)
+            return
+        self.context.mark_prefilled()
+        log.info(
+            "context idle rollover/prefill done messages=%d tokens=%d epoch=%d",
+            len(self.context.messages()),
+            self.context.tokens(),
+            self.context.prefix_epoch,
+        )
+
+    def _capture_input_target(self) -> Any | None:
+        """Capture the foreground target before an approval card may steal focus."""
+        if self.fake_mode and not self._input_guard_injected:
+            return None
+        guard = getattr(self, "input_guard", None)
+        if guard is None:
+            return None
+        self._input_target_error = ""
+        try:
+            if not bool(getattr(guard, "is_supported", False)):
+                self._input_target_error = "当前平台不支持输入目标防护"
+                return None
+            capture = getattr(guard, "capture_target_with_fallback", None) or guard.capture_target
+            snapshot = capture()
+            self._input_target_error = ""
+            return snapshot
+        except InputGuardError as exc:
+            self._input_target_error = str(exc)
+            log.info("input target unavailable: %s", exc)
+            return None
+
+    def _end_input_guard(self) -> None:
+        guard = getattr(self, "input_guard", None)
+        if guard is None:
+            return
+        try:
+            guard.end_batch()
+        except Exception:
+            log.exception("failed to end input guard batch")
+
+    def clear_conversation(self) -> None:
+        """Clear the agent's in-memory conversation (for clear_history)."""
+        self.context.clear()
+        self.context.set_system(FAST_SYSTEM)
+        self._pending_steers.clear()
+        self._tool_injections.clear()
+        self._reflect_history.clear()
+        self._turn_action_lines.clear()
+        self._plan_text = ""
+        self._planned = False
+        self._early_partial_started = False
+        self.session_id = None
+
+    # -- opt-in proactive screen watch ------------------------------------
+
+    def _sync_proactive_config(self) -> None:
+        watcher = self._proactive
+        if watcher is None:
+            return
+        brain = self._brain()
+        watcher.interval_s = max(1.0, min(300.0, float(_safe_int(brain.get("proactiveIntervalS"), 5))))
+        watcher.min_change_ratio = max(0.01, min(1.0, _safe_int(brain.get("proactiveChangeRatioPct"), 3) / 100.0))
+        watcher.cooldown_s = max(0.0, float(_safe_int(brain.get("proactiveCooldownS"), 30)))
+
+    def _can_proactive_watch(self) -> bool:
+        if self._shutting_down:
+            return False
+        try:
+            brain = self._brain()
+        except Exception:
+            return False
+        if not bool(brain.get("proactiveScreenWatch", False)):
+            return False
+        if self.state != "idle" or self.busy:
+            return False
+        task = self._current_task
+        if task is not None and not task.done():
+            return False
+        if self._pending_steers or self._approval_event is not None:
+            return False
+        return True
+
+    async def _on_proactive_change(self, trigger: Any) -> None:
+        if not self._can_proactive_watch():
+            return
+        self._sync_proactive_config()
+        ratio = getattr(trigger, "ratio", 0.0)
+        request = (
+            "[主动看屏] 检测到屏幕内容发生明显变化（变化像素比例约 "
+            f"{ratio:.1%}）。请看当前截图，判断是否需要提醒用户或提供帮助；"
+            "如果不需要行动，调用 noop 结束。"
+        )
+        self._emit_notice("检测到屏幕变化，正在主动查看…", "info")
+        self._start_turn(request, announce=False)
 
     def _drain_pending_steers(self, steers: list[str] | None = None) -> int:
         pending = steers if steers is not None else self._pending_steers
@@ -1154,6 +1404,15 @@ class Agent:
             return llm if isinstance(llm, dict) else {}
         except Exception:
             return {}
+
+    def _review_mode(self) -> str:
+        try:
+            cfg = self.config.get()
+            guard = cfg.get("guard") if isinstance(cfg, dict) else None
+            mode = str(guard.get("reviewMode") or "").strip().lower() if isinstance(guard, dict) else ""
+        except Exception:
+            mode = ""
+        return mode if mode in ("matters", "all", "never") else "matters"
 
     def _memories(self) -> list[str]:
         try:
@@ -1220,7 +1479,14 @@ class Agent:
                         )
                     )
                     continue
-                item = GuardItem(_guard_kind(action), action.verb, action.args, action.raw, cid)
+                item = GuardItem(
+                    _guard_kind(action),
+                    action.verb,
+                    action.args,
+                    action.raw,
+                    cid,
+                    effect=args.get("effect"),
+                )
                 entries.append(
                     StepEntry(
                         origin="native",
@@ -1234,15 +1500,17 @@ class Agent:
                     )
                 )
             else:
-                raw = _tool_raw(name, args)
-                item = GuardItem("tool", name, args, raw, cid)
+                declared_effect = args.get("effect")
+                tool_args = _without_effect(args)
+                raw = _tool_raw(name, tool_args)
+                item = GuardItem("tool", name, tool_args, raw, cid, effect=declared_effect)
                 entries.append(
                     StepEntry(
                         origin="native",
                         kind="tool",
                         name=name,
                         call_id=cid,
-                        args=args,
+                        args=tool_args,
                         guard=item,
                     )
                 )
@@ -1374,6 +1642,8 @@ class Agent:
                 self.set_state("error", "模型请求失败")
                 return "failed"
 
+            if self.context.needs_prefill:
+                self.context.mark_prefilled()
             content = response.content or ""
             flat_calls, hist_calls, native_present = self._extract_calls(response)
 
@@ -1397,11 +1667,44 @@ class Agent:
                 entries, script = self._entries_from_script(content)
                 assistant_history_content = content
 
+            # ---- per-step batch limit (fail closed, execute nothing) --------
+            executable_count = sum(1 for entry in entries if _is_executable_entry(entry))
+            if executable_count > MAX_ACTIONS_PER_STEP:
+                rejection = (
+                    f"Error: rejected the whole step because it contains {executable_count} executable "
+                    f"actions/tool calls, which exceeds the per-step limit of {MAX_ACTIONS_PER_STEP}. "
+                    f"Nothing was executed. Retry with at most {MAX_ACTIONS_PER_STEP} executable actions in one step."
+                )
+                self._emit_notice(
+                    f"本步包含 {executable_count} 个可执行动作/工具调用，超过每步上限（{MAX_ACTIONS_PER_STEP} 项），"
+                    "已拒绝整步，未执行任何动作。",
+                    "warn",
+                )
+                self._reflect_history.append(
+                    f"Step {step}: rejected {executable_count} executable actions over the per-step limit "
+                    f"{MAX_ACTIONS_PER_STEP}."
+                )
+                if flat_calls:
+                    self.context.add_assistant(assistant_history_content, hist_calls)
+                    for entry in entries:
+                        self.context.add_tool(entry.call_id or "", entry.name, rejection)
+                else:
+                    self.context.add_assistant(assistant_history_content)
+                    self._tool_injections.append(rejection)
+                continue
+
             # ---- guard evaluation + single approval card --------------------
             guard_items = [e.guard for e in entries if e.guard is not None]
-            batch = evaluate(guard_items)
+            batch = evaluate(guard_items, review_mode=self._review_mode())
             for entry, decision in zip([e for e in entries if e.guard is not None], batch.decisions):
                 entry.decision = decision
+
+            ui_actions = [
+                e.action
+                for e in entries
+                if e.is_ui and e.action is not None and action_kind(e.action) in ("keyboard", "pointer")
+            ]
+            input_target = self._capture_input_target() if ui_actions else None
 
             ask_entry: StepEntry | None = None
             for entry in entries:
@@ -1437,6 +1740,9 @@ class Agent:
             say_texts: list[str] = []
             dsl_injections: list[str] = []
             native_results: list[tuple[str, str, str]] = []
+            input_batch_started = False
+            input_blocked = False
+            input_block_message = ""
 
             for entry in entries:
                 action = entry.action
@@ -1508,8 +1814,61 @@ class Agent:
                     elif entry.is_ui:
                         had_blocking_tools = True
                         executed_ui = True
-                        self._emit_action(action.raw, action.verb, "running", action_detail(action))
-                        result = await self._execute_action(action, frame)
+                        result = None
+                        guard_failure = ""
+                        physical = action_kind(action) in ("keyboard", "pointer")
+                        if not physical:
+                            # open_app / open_url / wait: no target/window focus
+                            # protocol; the Guard approval (if any) already applied.
+                            self._emit_action(action.raw, action.verb, "running", action_detail(action))
+                            result = await self._execute_action(action, frame)
+                        elif input_target is None:
+                            if not self.fake_mode:
+                                # Fail closed: without a confirmed non-own target,
+                                # physical input could go to the wrong window (or the
+                                # Reskydive bar itself). Ask the user to focus the
+                                # target window and retry instead of guessing.
+                                guard_failure = (
+                                    "未能在审批前确认目标窗口"
+                                    + (f"（{self._input_target_error}）" if self._input_target_error else "")
+                                    + "；请先聚焦要操作的窗口后重试。"
+                                )
+                            else:
+                                # Fake-mode tests without an injected InputGuard
+                                # keep the historical DryRun path.
+                                self._emit_action(action.raw, action.verb, "running", action_detail(action))
+                                result = await self._execute_action(action, frame)
+                        elif input_blocked:
+                            guard_failure = input_block_message
+                        else:
+                            try:
+                                if not input_batch_started:
+                                    self.input_guard.begin_batch(input_target, ui_actions)
+                                    input_batch_started = True
+                                self.input_guard.before_action(action, frame=frame)
+                            except InputGuardError as exc:
+                                guard_failure = str(exc)
+                            else:
+                                self._emit_action(action.raw, action.verb, "running", action_detail(action))
+                                result = await self._execute_action(action, frame)
+                                if input_batch_started:
+                                    try:
+                                        self.input_guard.after_action(action)
+                                    except InputGuardError as exc:
+                                        guard_failure = str(exc)
+                        if guard_failure and not input_blocked:
+                            input_blocked = True
+                            input_block_message = guard_failure
+                            self._emit_notice("输入安全防护已取消动作：" + guard_failure[:180], "warn")
+                            self._reflect_history.append(
+                                f"Step {step}: input guard blocked {action.raw[:120]}: {guard_failure[:200]}"
+                            )
+                        if input_target is not None and input_blocked and result is None:
+                            result = ActionResult(
+                                False,
+                                "Input guard blocked the action: " + input_block_message,
+                                "failed",
+                            )
                         if result is not None:
                             self._record_action_result(action, result)
                             self._emit_action(
@@ -1519,16 +1878,23 @@ class Agent:
                                 result.detail,
                             )
                             result_text = f"{result.status or ('done' if result.ok else 'failed')}: {result.detail}"
+                            if guard_failure:
+                                result_text += f"\nInput guard: {guard_failure}"
                             if self._consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
                                 self._emit_notice(f"连续 {MAX_CONSECUTIVE_FAILURES} 次操作失败，已暂停。", "warn")
                                 self.set_state("error", f"连续 {MAX_CONSECUTIVE_FAILURES} 次操作失败，已暂停")
                                 self._reflect_history.append(
                                     f"Step {step}: {MAX_CONSECUTIVE_FAILURES} consecutive failures; paused."
                                 )
+                                if input_batch_started:
+                                    self._end_input_guard()
                                 # Still finish the bookkeeping below, then stop.
                                 return "failed"
                 if entry.origin == "native" and entry.call_id:
                     native_results.append((entry.call_id, entry.name, _truncate(result_text, MAX_TOOL_RESULT_CHARS)))
+
+            if input_batch_started:
+                self._end_input_guard()
 
             # ---- publish spoken text & append to conversation --------------
             if say_texts:
@@ -1722,6 +2088,8 @@ class Agent:
                 self._emit_notice(f"反思失败：{exc}", "warn")
                 return PlanResult(error=str(exc), task_completed=(reason == "done"), should_continue=(reason != "done"))
 
+            if self.context.needs_prefill:
+                self.context.mark_prefilled()
             flat_calls, hist_calls, _native_present = self._extract_calls(response)
             content = response.content or ""
             if flat_calls:
@@ -1735,8 +2103,35 @@ class Agent:
                     )
                 tool_rounds += 1
                 entries = self._entries_from_reflection_calls(flat_calls)
+                executable_count = sum(1 for entry in entries if _is_executable_entry(entry))
+                if executable_count > MAX_ACTIONS_PER_STEP:
+                    rejection = (
+                        f"Error: rejected the whole verification tool step because it contains {executable_count} "
+                        f"executable calls, which exceeds the per-step limit of {MAX_ACTIONS_PER_STEP}. "
+                        f"Nothing was executed. Retry with at most {MAX_ACTIONS_PER_STEP} calls in one step."
+                    )
+                    self._emit_notice(
+                        f"验证阶段单步包含 {executable_count} 个工具调用，超过每步上限（{MAX_ACTIONS_PER_STEP} 项），"
+                        "已拒绝整步，未执行任何动作。",
+                        "warn",
+                    )
+                    self._reflect_history.append(
+                        f"Verification: rejected {executable_count} tool calls over the per-step limit "
+                        f"{MAX_ACTIONS_PER_STEP}."
+                    )
+                    msgs.append({"role": "assistant", "content": content, "tool_calls": hist_calls})
+                    for entry in entries:
+                        msgs.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": entry.call_id or "",
+                                "name": entry.name,
+                                "content": rejection,
+                            }
+                        )
+                    continue
                 guard_items = [e.guard for e in entries if e.guard is not None]
-                batch = evaluate(guard_items)
+                batch = evaluate(guard_items, review_mode=self._review_mode())
                 for entry, decision in zip([e for e in entries if e.guard is not None], batch.decisions):
                     entry.decision = decision
                 approval_allowed = True
@@ -1811,14 +2206,16 @@ class Agent:
                     )
                 )
                 continue
+            declared_effect = args.get("effect")
+            tool_args = _without_effect(args)
             entries.append(
                 StepEntry(
                     origin="native",
                     kind="tool",
                     name=name,
                     call_id=cid,
-                    args=args,
-                    guard=GuardItem("tool", name, args, _tool_raw(name, args), cid),
+                    args=tool_args,
+                    guard=GuardItem("tool", name, tool_args, _tool_raw(name, tool_args), cid, effect=declared_effect),
                 )
             )
         return entries

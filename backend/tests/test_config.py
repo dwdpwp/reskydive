@@ -242,7 +242,10 @@ class ConfigTests(unittest.TestCase):
         store = self.make()
         cfg = store.get()
         self.assertEqual(cfg["brain"]["maxSteps"], 12)
+        # Legacy proactive-watch settings are dropped; the new opt-in field is
+        # a different name and defaults off.
         self.assertNotIn("proactiveWatch", cfg["brain"])
+        self.assertFalse(cfg["brain"]["proactiveScreenWatch"])
         self.assertNotIn("watchIntervalS", cfg["brain"])
         changed = store.update({"brain": {"proactiveWatch": True, "watchIntervalS": 5}})
         self.assertEqual(changed, [])
@@ -266,18 +269,23 @@ class ConfigTests(unittest.TestCase):
 
         temp_root = Path(self.tmp) / "fallback-temp"
         temp_root.mkdir()
-        os.environ["RESKYDIVE_DATA_DIR"] = str(Path(self.tmp) / "unwritable")
-        os.environ["TEMP"] = str(temp_root)
-        os.environ["TMP"] = str(temp_root)
         expected = temp_root / "reskydive-data"
 
         def fake_probe(path):
             # Only the %TEMP% fallback is writable in this scenario.
             return Path(path) == expected
 
-        with mock.patch.object(cfgmod, "_probe_writable_dir", side_effect=fake_probe):
-            with self.assertLogs("reskydive.config", level="WARNING") as caught:
-                chosen = cfgmod.default_data_dir()
+        env = {
+            "RESKYDIVE_DATA_DIR": str(Path(self.tmp) / "unwritable"),
+            "TEMP": str(temp_root),
+            "TMP": str(temp_root),
+        }
+        # Patch, don't mutate: leaving a deleted TEMP behind breaks later
+        # tempfile users (and subprocess tests) in the same pytest process.
+        with mock.patch.dict(os.environ, env):
+            with mock.patch.object(cfgmod, "_probe_writable_dir", side_effect=fake_probe):
+                with self.assertLogs("reskydive.config", level="WARNING") as caught:
+                    chosen = cfgmod.default_data_dir()
         self.assertEqual(Path(chosen), expected)
         self.assertTrue(any("falling back" in line or "not writable" in line for line in caught.output), caught.output)
 

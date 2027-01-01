@@ -33,7 +33,8 @@ def _store(tmp_path) -> ConfigStore:
 def test_default_config_shape_and_values(tmp_path):
     cfg = _store(tmp_path)
     data = cfg.get()
-    assert set(data) == {"llm", "voice", "brain", "browser", "appearance", "shortcut", "overlay"}
+    assert set(data) == {"llm", "voice", "brain", "browser", "guard", "appearance", "shortcut", "overlay"}
+    assert data["guard"]["reviewMode"] == "matters"
     assert data["llm"]["provider"] == "custom"
     assert data["llm"]["protocol"] == "auto"
     assert data["llm"]["baseUrl"] == ""

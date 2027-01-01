@@ -1630,3 +1630,43 @@ class LocalService(VoiceService):
         if self._realtime_factory is not None:
             return self._realtime_factory(cfg, self)
         return super()._build_realtime_connection(cfg)
+
+
+class ImplicitRealtimeRoutingTests(unittest.TestCase):
+    def test_live_model_in_remote_mode_uses_realtime(self):
+        from app.audio import resolve_voice_target
+
+        self.assertEqual(
+            resolve_voice_target({"asrMode": "remote", "asrModel": "gpt-live-1.2"}),
+            ("remote", "openai-realtime"),
+        )
+        self.assertEqual(
+            resolve_voice_target({"asrMode": "remote", "asrModel": "gemini-live-1"}),
+            ("remote", "gemini-live"),
+        )
+
+    def test_ws_endpoint_uses_realtime_stream(self):
+        from app.audio import resolve_voice_target
+
+        self.assertEqual(
+            resolve_voice_target({"asrMode": "remote", "asrEndpoint": "wss://example.test/stream"}),
+            ("remote", "stream"),
+        )
+
+    def test_normal_http_asr_model_stays_http(self):
+        from app.audio import resolve_voice_target
+
+        self.assertEqual(
+            resolve_voice_target(
+                {"asrMode": "remote", "asrModel": "whisper-1", "asrEndpoint": "https://api.example/v1"}
+            ),
+            ("remote", "http"),
+        )
+
+    def test_explicit_realtime_flag_takes_precedence(self):
+        from app.audio import resolve_voice_target
+
+        self.assertEqual(
+            resolve_voice_target({"realtimeEnabled": True, "realtimeProvider": "gemini", "asrMode": "local"}),
+            ("remote", "gemini-live"),
+        )

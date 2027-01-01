@@ -274,7 +274,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(event["id"].startswith("ap"))
         self.assertEqual(event["title"], "需要你确认")
         self.assertEqual(event["message"], "允许我点击吗？")
-        self.assertEqual(event["detail"], "1. click 640 360")
+        self.assertEqual(event["detail"], "1. [move] click 640 360")
         self.assertEqual(agent.state, "approval")
         # nothing was clicked while waiting
         self.assertEqual(self.h.input.calls, [])

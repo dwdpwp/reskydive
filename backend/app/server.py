@@ -149,6 +149,42 @@ def _valid_llm_url(base: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Wake word (backend text-level gate; opt-in via voice.wakeWord)
+# ---------------------------------------------------------------------------
+
+
+def _wake_norm(text: str) -> str:
+    return "".join(ch.lower() for ch in str(text or "") if ch.isalnum())
+
+
+def apply_wake_word(text: str, wake_word: str) -> str:
+    """Return the command text if it starts with the configured wake phrase.
+
+    An empty ``wake_word`` disables gating (the input is returned unchanged).
+    Returns an empty string when the utterance does not contain the wake
+    phrase (or contains only the wake phrase with no command).
+    """
+    wake = str(wake_word or "").strip()
+    if not wake:
+        return str(text or "").strip()
+    original = str(text or "").strip()
+    wake_n = _wake_norm(wake)
+    if not wake_n:
+        return original
+    norm = _wake_norm(original)
+    if not norm.startswith(wake_n):
+        return ""
+    seen = 0
+    for index, ch in enumerate(original):
+        if ch.isalnum():
+            seen += 1
+        if seen >= len(wake_n):
+            remainder = original[index + 1 :].lstrip(" \t,，.。!！?？:：;；-—")
+            return remainder.strip()
+    return ""
+
+
+# ---------------------------------------------------------------------------
 # Parent-process watchdog (kept from the Phase 1 skeleton)
 # ---------------------------------------------------------------------------
 
@@ -318,6 +354,11 @@ class Server:
             )
         if self.voice is not None:
             await self.voice.start()
+        if self.agent is not None:
+            try:
+                self.agent.attach_voice(self.voice)
+            except Exception:
+                log.exception("failed to attach voice to agent")
         self.started = True
         log.info(
             "brain %s started pid=%d data_dir=%s fake_llm=%s",
@@ -474,16 +515,27 @@ class Server:
             return
         self.broadcast(event)
 
+    def _voice_wake_word(self) -> str:
+        try:
+            cfg = self.config.get() if self.config is not None else {}
+            voice = cfg.get("voice") if isinstance(cfg, dict) else {}
+            return str((voice or {}).get("wakeWord") or "").strip()
+        except Exception:
+            return ""
+
     def _on_voice_partial(self, text: str) -> None:
-        if self.agent is not None:
-            self.agent.publish_user_partial(text)
+        if self.agent is None:
+            return
+        clean = apply_wake_word(text, self._voice_wake_word())
+        if clean:
+            self.agent.publish_user_partial(clean)
 
     def _on_voice_listening(self, active: bool) -> None:
         if self.agent is not None:
             self.agent.set_listening(bool(active))
 
     def _on_voice_final(self, text: str) -> None:
-        clean = str(text or "").strip()
+        clean = apply_wake_word(text, self._voice_wake_word())
         if self.agent is not None and clean:
             self.agent.handle_message({"type": "user_text", "text": clean, "source": "voice"})
 
@@ -718,9 +770,22 @@ class Server:
             return
 
         if mtype == "clear_history":
+            # Stop the running turn and clear its in-memory context first, so
+            # the model cannot keep using history that the user just deleted
+            # and the live turn cannot recreate orphan rows after the clear.
+            if self.agent is not None:
+                try:
+                    await self.agent.cancel_current("clear_history")
+                except Exception:
+                    log.exception("failed to cancel turn for clear_history")
+                try:
+                    self.agent.clear_conversation()
+                except Exception:
+                    log.exception("failed to clear agent conversation")
             if self.history is not None:
                 self.history.clear_history()
             self.broadcast({"type": "history", "items": []})
+            self.broadcast({"type": "state", **self.agent.state_event()}) if self.agent is not None else None
             return
 
         if mtype == "get_memory":

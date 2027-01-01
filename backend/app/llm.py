@@ -1224,6 +1224,19 @@ def _gemini_endpoint(base: str, model: str, *, stream: bool = False) -> str:
     return url
 
 
+def _local_provider_allows_no_key(base: str, provider: Any) -> bool:
+    """Local model servers (Ollama / LM Studio / loopback OpenAI-compatible
+    endpoints) usually have no API key.  Remote providers still require one."""
+    prov = normalize_provider(provider)
+    if prov in ("ollama", "lmstudio"):
+        return True
+    try:
+        host = (urlsplit(str(base or "")).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
 def _build_headers(
     protocol: str,
     *,
@@ -1755,9 +1768,9 @@ class LLMClient:
     def _headers(self, protocol: str) -> dict[str, str]:
         llm = self._settings()
         key = str(llm.get("apiKey") or "").strip()
-        if not key:
-            raise LLMError("未配置 LLM API Key，请在设置中填写。", kind="config")
         base = self._base_url()
+        if not key and not _local_provider_allows_no_key(base, llm.get("provider")):
+            raise LLMError("未配置 LLM API Key，请在设置中填写。", kind="config")
         return _build_headers(
             protocol,
             base=base,
