@@ -1935,9 +1935,10 @@ class BenchmarkTests(_AsyncVoiceTest):
         # utterance are always delivered before its final (FIFO callbacks).
         self.assertLess(partial_indices[-1], final_indices[-1])
         self.assertEqual(c.snapshot("partials")[-1], f"片段{rec.partial_calls}")
+        realtime_factor = 4.99 / elapsed if elapsed > 0 else float("inf")
         print(
             f"\n[bench] 5s synthetic audio: processed in {elapsed:.3f}s "
-            f"(x{4.99 / elapsed:.1f} realtime), {len(partial_indices)} partials, "
+            f"(x{realtime_factor:.1f} realtime), {len(partial_indices)} partials, "
             f"{len(final_indices)} finals"
         )
 
