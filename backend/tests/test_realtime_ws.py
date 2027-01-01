@@ -1371,14 +1371,19 @@ class RealtimeVoiceServiceIntegrationTests(_AsyncVoiceTest):
         server = MockWsServer(log).start()
         self.addCleanup(server.stop)
         factory = StreamFactory()
-        svc, c = await self._start_service(
+        # The handler drops every connection immediately, so waiting for an
+        # ``asrReady`` state here would race with the intentional reconnect.
+        # Start the service directly and wait for the reconnect error instead.
+        svc, c = self.make_service(
             {
                 "realtimeProvider": "stream",
                 "realtimeEndpoint": f"{server.url}/asr",
                 "realtimeKey": "rt-stop-key",
             },
-            factory,
+            vad=ThresholdVad(),
+            stream_factory=factory,
         )
+        await svc.start()
         self.assertTrue(
             await wait_until(
                 lambda: any((not e["asrReady"]) and "断开" in (e["error"] or "") for e in c.snapshot("voice")),

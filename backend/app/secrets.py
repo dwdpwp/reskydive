@@ -149,7 +149,7 @@ def unprotect(envelope: Any) -> str | None:
     if not isinstance(envelope, dict):
         return None
     data = envelope.get("data")
-    if not isinstance(data, str) or not data:
+    if not isinstance(data, str) or (not data and envelope.get("alg") != "file"):
         return None
     try:
         raw = base64.b64decode(data)

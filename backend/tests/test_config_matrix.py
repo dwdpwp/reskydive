@@ -415,7 +415,7 @@ def test_public_projection_omits_advanced_fields(tmp_path):
 
 def test_secrets_backend_is_reported(tmp_path):
     store = _store(tmp_path)
-    assert store.secrets_backend() in ("dpapi", "base64", "unavailable")
+    assert store.secrets_backend() in ("dpapi", "file", "base64", "unavailable")
 
 
 def test_get_returns_a_copy(tmp_path):
