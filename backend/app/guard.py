@@ -4,6 +4,16 @@ The policy lives in code, not in a model prompt.  The model can describe what
 it wants to do (and may ask for approval in its own words), but every side
 -effecting action is classified here and must be approved by the user before
 the executor is allowed to run it.  Unknown actions are denied by default.
+
+``reviewMode`` controls how much of the policy asks for approval:
+
+* ``matters`` (default): only actions with a side effect / risky ``effect``
+  need approval; read-only actions run directly.
+* ``all``: every executable action (ui/tool/overlay, ...) needs approval;
+  pure text actions (``say``/``done``/``noop``/``escalate``/``ask``) do not.
+* ``never``: known actions run without an approval prompt, but unknown
+  actions, tools and illegal ``effect`` declarations are still denied
+  (fail-closed).
 """
 
 from __future__ import annotations
@@ -31,6 +41,30 @@ READ_ONLY = "read_only"
 SIDE_EFFECT = "side_effect"
 UNKNOWN = "unknown"
 
+REVIEW_MODES = frozenset({"matters", "all", "never"})
+DEFAULT_REVIEW_MODE = "matters"
+
+# Effect categories a model may declare on a desktop/browser tool call.
+EFFECTS = ("none", "move", "send", "pay", "delete", "run", "agree")
+UNKNOWN_EFFECT = "unknown"
+# Severity ordering: a model-declared effect may only raise this, never lower
+# the default derived from the action itself.
+EFFECT_SEVERITY: dict[str, int] = {
+    "none": 0,
+    "move": 1,
+    "send": 2,
+    "agree": 3,
+    "pay": 4,
+    "delete": 5,
+    "run": 6,
+    UNKNOWN_EFFECT: 7,
+}
+RISKY_EFFECTS = frozenset(EFFECTS) - {"none"}
+
+# Pure text actions never require approval by themselves (unless the model
+# explicitly declares a risky effect for them).
+TEXT_ONLY_VERBS = frozenset({"say", "done", "noop", "escalate", "ask"})
+
 
 @dataclass(frozen=True)
 class GuardItem:
@@ -41,6 +75,7 @@ class GuardItem:
     args: Mapping[str, Any] = field(default_factory=dict)
     raw: str = ""
     tool_call_id: str | None = None
+    effect: str | None = None
 
     def label(self) -> str:
         if self.raw:
@@ -56,6 +91,7 @@ class GuardDecision:
     outcome: str  # allow | approval | deny
     category: str  # read_only | side_effect | unknown
     reason: str
+    effect: str = "none"
 
     @property
     def requires_approval(self) -> bool:
@@ -94,19 +130,42 @@ class GuardBatch:
     def needs_approval(self) -> bool:
         return bool(self.approvals)
 
-    def approval_detail(self, *, max_lines: int = 40, max_chars: int = 4000) -> str:
-        """Human-readable list shown on the approval card."""
+    def approval_detail(self, *, max_lines: int | None = None, max_chars: int | None = None) -> str:
+        """Human-readable list shown on the approval card.
+
+        By default every item is shown with its complete label and effect
+        category (no per-item truncation and no silent omissions).  Explicit
+        ``max_lines`` / ``max_chars`` caps remain available for callers that
+        need them; when either cuts content off, an explicit marker is kept.
+        """
+        approvals = self.approvals
+        if max_lines is not None:
+            shown = approvals[:max_lines]
+        else:
+            shown = approvals
         lines: list[str] = []
-        for index, decision in enumerate(self.approvals[:max_lines], 1):
-            label = " ".join(decision.label.split())
-            if len(label) > 120:
-                label = label[:119] + "…"
-            lines.append(f"{index}. {label}")
-        if len(self.approvals) > max_lines:
-            lines.append(f"… 另有 {len(self.approvals) - max_lines} 项")
+        for index, decision in enumerate(shown, 1):
+            label = str(decision.label).strip()
+            effect = decision.effect or "none"
+            lines.append(f"{index}. [{effect}] {label}")
+        overflow_marker = ""
+        if max_lines is not None and len(approvals) > max_lines:
+            overflow_marker = f"… 另有 {len(approvals) - max_lines} 项"
+            lines.append(overflow_marker)
         text = "\n".join(lines)
-        if len(text) > max_chars:
-            text = text[: max_chars - 1] + "…"
+        if max_chars is not None and len(text) > max_chars:
+            if overflow_marker and max_chars > len(overflow_marker) + 1:
+                # Keep the explicit "另有 N 项" marker visible; only the item
+                # body before it is shortened to fit the character budget.
+                head = "\n".join(lines[:-1])
+                budget = max_chars - len(overflow_marker) - 1
+                if len(head) > budget:
+                    head = head[: max(0, budget - 1)] + "…"
+                text = head + "\n" + overflow_marker
+            else:
+                marker = "…"
+                keep = max(0, max_chars - len(marker))
+                text = text[:keep] + marker
         return text
 
 
@@ -121,6 +180,102 @@ def _short(value: Any, limit: int = 240) -> str:
 
 def _browser_action(args: Mapping[str, Any]) -> str:
     return str(args.get("action") or args.get("op") or args.get("cmd") or "").strip().lower()
+
+
+def _browser_effect(args: Mapping[str, Any]) -> str:
+    action = _browser_action(args or {})
+    if action in BROWSER_SAFE_ACTIONS:
+        return "none"
+    if action in {"open", "click"}:
+        return "move"
+    if action in {"type", "press"}:
+        return "send"
+    return UNKNOWN_EFFECT
+
+
+def default_effect(item: GuardItem) -> str:
+    """Derive the default effect category for one item."""
+    kind = item.kind
+    verb = str(item.verb or "").strip().lower()
+    if kind in {"text", "question"}:
+        return "none"
+    if kind == "overlay":
+        return "none"
+    if kind == "ui":
+        if verb in SAFE_DESKTOP_VERBS or verb in TEXT_ONLY_VERBS:
+            return "none"
+        if verb in {
+            "move",
+            "click",
+            "double_click",
+            "right_click",
+            "mouse_down",
+            "mouse_up",
+            "drag",
+            "scroll",
+            "stroke",
+            "open_app",
+            "open_url",
+        }:
+            return "move"
+        if verb in {"type", "press", "hotkey"}:
+            return "send"
+        if verb == "remember":
+            return "send"
+        if verb == "run_bash":
+            return "run"
+        if verb == "browser":
+            return "move"
+        if verb in {"circle", "ellipse"}:
+            return "move"
+        if verb in OVERLAY_VERBS:
+            return "none"
+        return UNKNOWN_EFFECT
+    if kind == "tool":
+        if verb in SAFE_TOOL_NAMES:
+            return "none"
+        if verb == "remember":
+            return "send"
+        if verb == "run_bash":
+            return "run"
+        if verb == "browser":
+            return _browser_effect(item.args or {})
+        return UNKNOWN_EFFECT
+    return UNKNOWN_EFFECT
+
+
+def _declared_effect(item: GuardItem) -> tuple[str | None, bool]:
+    """Return (normalized declared effect or None, illegal flag)."""
+    raw = item.effect
+    if raw is None:
+        return None, False
+    if not isinstance(raw, str):
+        return None, True
+    text = raw.strip().lower()
+    if not text:
+        return None, False
+    if text not in EFFECTS:
+        return None, True
+    return text, False
+
+
+def resolve_effect(item: GuardItem) -> tuple[str, bool]:
+    """Resolve the effective category for an item.
+
+    Returns ``(effect, illegal)``.  A model-declared effect can only raise the
+    risk of the default effect; it can never lower it.
+    """
+    default = default_effect(item)
+    declared, illegal = _declared_effect(item)
+    if illegal:
+        return UNKNOWN_EFFECT, True
+    if declared is None:
+        return default, False
+    if default == UNKNOWN_EFFECT:
+        return UNKNOWN_EFFECT, False
+    if EFFECT_SEVERITY.get(declared, 7) >= EFFECT_SEVERITY.get(default, 7):
+        return declared, False
+    return default, False
 
 
 def _desktop_decision(item: GuardItem) -> GuardDecision:
@@ -174,10 +329,7 @@ def _tool_decision(item: GuardItem) -> GuardDecision:
     return GuardDecision(item, DENY, UNKNOWN, "未知工具，默认拒绝")
 
 
-def classify(item: GuardItem) -> GuardDecision:
-    """Classify one item.  Unknown kinds are denied (fail closed)."""
-    if not isinstance(item, GuardItem):
-        raise TypeError("classify expects a GuardItem")
+def _base_classify(item: GuardItem) -> GuardDecision:
     verb = str(item.verb or "").strip().lower()
     if item.kind in {"ui", "overlay", "text", "question"}:
         if item.kind == "question":
@@ -189,7 +341,7 @@ def classify(item: GuardItem) -> GuardDecision:
                 return GuardDecision(item, ALLOW, READ_ONLY, "叠加层仅绘制用户可见标记")
             return GuardDecision(item, DENY, UNKNOWN, "未知叠加层动作")
         if item.kind == "text":
-            if verb in {"say", "done", "noop", "escalate", "ask"}:
+            if verb in TEXT_ONLY_VERBS:
                 return GuardDecision(item, ALLOW, READ_ONLY, "文本/结束动作")
             return GuardDecision(item, DENY, UNKNOWN, "未知文本动作")
         return _desktop_decision(item)
@@ -198,8 +350,77 @@ def classify(item: GuardItem) -> GuardDecision:
     return GuardDecision(item, DENY, UNKNOWN, f"未知动作类型：{item.kind}")
 
 
-def evaluate(items: Iterable[GuardItem]) -> GuardBatch:
-    return GuardBatch(tuple(classify(item) for item in items))
+def classify(item: GuardItem, review_mode: str = DEFAULT_REVIEW_MODE) -> GuardDecision:
+    """Classify one item.  Unknown kinds are denied (fail closed)."""
+    if not isinstance(item, GuardItem):
+        raise TypeError("classify expects a GuardItem")
+    mode = str(review_mode or "").strip().lower()
+    if mode not in REVIEW_MODES:
+        mode = DEFAULT_REVIEW_MODE
+
+    base = _base_classify(item)
+    effect, illegal = resolve_effect(item)
+
+    if illegal:
+        return GuardDecision(
+            item,
+            DENY,
+            UNKNOWN,
+            f"非法 effect 声明：{item.effect!r}，默认拒绝",
+            UNKNOWN_EFFECT,
+        )
+
+    # Unknown items/tools are denied in every review mode.
+    if base.outcome == DENY:
+        return GuardDecision(item, base.outcome, base.category, base.reason, effect)
+    if effect == UNKNOWN_EFFECT:
+        return GuardDecision(item, DENY, base.category, base.reason, UNKNOWN_EFFECT)
+
+    verb = str(item.verb or "").strip().lower()
+    pure_text = base.category == READ_ONLY and (item.kind in {"text", "question"} or verb in TEXT_ONLY_VERBS)
+
+    if mode == "never":
+        # Never prompt, but only for known/allowed items (unknowns were denied
+        # above).  Fail-closed remains for unknown actions and illegal effects.
+        return GuardDecision(item, ALLOW, base.category, base.reason, effect)
+
+    if mode == "all":
+        if pure_text:
+            if effect in RISKY_EFFECTS:
+                return GuardDecision(
+                    item,
+                    APPROVAL,
+                    SIDE_EFFECT,
+                    f"声明的 effect（{effect}）需要确认",
+                    effect,
+                )
+            return GuardDecision(item, ALLOW, base.category, base.reason, effect)
+        if base.outcome == APPROVAL:
+            return GuardDecision(item, APPROVAL, base.category, base.reason, effect)
+        return GuardDecision(
+            item,
+            APPROVAL,
+            SIDE_EFFECT,
+            f"reviewMode=all：所有可执行动作都需要确认（effect: {effect}）",
+            effect,
+        )
+
+    # Default "matters": only side-effecting / risky-effect actions need approval.
+    if base.outcome == APPROVAL:
+        return GuardDecision(item, APPROVAL, base.category, base.reason, effect)
+    if effect in RISKY_EFFECTS:
+        return GuardDecision(
+            item,
+            APPROVAL,
+            SIDE_EFFECT,
+            f"副作用或高风险 effect（{effect}）需要确认",
+            effect,
+        )
+    return GuardDecision(item, ALLOW, base.category, base.reason, effect)
+
+
+def evaluate(items: Iterable[GuardItem], review_mode: str = DEFAULT_REVIEW_MODE) -> GuardBatch:
+    return GuardBatch(tuple(classify(item, review_mode=review_mode) for item in items))
 
 
 def policy_fingerprint() -> str:

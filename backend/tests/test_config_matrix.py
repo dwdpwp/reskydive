@@ -33,7 +33,8 @@ def _store(tmp_path) -> ConfigStore:
 def test_default_config_shape_and_values(tmp_path):
     cfg = _store(tmp_path)
     data = cfg.get()
-    assert set(data) == {"llm", "voice", "brain", "browser", "appearance", "shortcut", "overlay"}
+    assert set(data) == {"llm", "voice", "brain", "browser", "guard", "appearance", "shortcut", "overlay"}
+    assert data["guard"]["reviewMode"] == "matters"
     assert data["llm"]["provider"] == "custom"
     assert data["llm"]["protocol"] == "auto"
     assert data["llm"]["baseUrl"] == ""
@@ -414,7 +415,7 @@ def test_public_projection_omits_advanced_fields(tmp_path):
 
 def test_secrets_backend_is_reported(tmp_path):
     store = _store(tmp_path)
-    assert store.secrets_backend() in ("dpapi", "base64", "unavailable")
+    assert store.secrets_backend() in ("dpapi", "file", "base64", "unavailable")
 
 
 def test_get_returns_a_copy(tmp_path):

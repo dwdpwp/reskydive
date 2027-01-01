@@ -1,7 +1,7 @@
 {
   "name": "reskydive",
   "productName": "Reskydive",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "description": "Reskydive — 语音优先的 Windows 桌面 AI 操作助手",
   "author": "dwdpwp",

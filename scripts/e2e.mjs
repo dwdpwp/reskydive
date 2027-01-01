@@ -282,9 +282,15 @@ Start-Sleep -Milliseconds 80
 }
 
 function nativeSendKeys(keys) {
+  // Send one key at a time with a small delay: SendWait of a whole word can
+  // drop the final character when the target window is still settling.
+  const chars = Array.from(keys).map((ch) => JSON.stringify(ch)).join(',');
   powershell(`
 Add-Type -AssemblyName System.Windows.Forms
-[System.Windows.Forms.SendKeys]::SendWait(${JSON.stringify(keys)})
+foreach ($ch in @(${chars})) {
+  [System.Windows.Forms.SendKeys]::SendWait($ch)
+  Start-Sleep -Milliseconds 70
+}
 `);
 }
 
@@ -682,6 +688,7 @@ async function main() {
   let childStdout = '';
   let childStderr = '';
   let childExited = false;
+  if (process.env.E2E_DEBUG_PID === '1') console.log(`[e2e] main child pid=${child.pid}`);
   child.stdout.on('data', (c) => {
     childStdout += c.toString();
     writeFileSync(logPath, childStdout + childStderr, 'utf8');
@@ -1052,7 +1059,12 @@ async function main() {
     const deadline = Date.now() + 15000;
     while (!childExited && Date.now() < deadline) await sleep(200);
     if (!childExited) {
-      await barEval('window.reskydive.quitApp()').catch(() => {});
+      // Schedule quitApp slightly later and return from the CDP evaluate
+      // immediately. Calling quitApp directly can make the app exit before the
+      // Runtime.evaluate response arrives, leaving this script awaiting a
+      // promise that will never settle even though the app already exited.
+      await barEval('setTimeout(() => { window.reskydive.quitApp(); }, 50); true').catch(() => {});
+      await sleep(300);
       // A real user has no DevTools clients attached; close our CDP sockets so
       // the app can finish its normal exit.
       try {

@@ -143,18 +143,29 @@ class ContextWindow:
         *,
         reserve_tokens: int = 4096,
         high_water: float = 0.90,
+        rollover_ratio: float = 0.85,
         low_water: float = 0.50,
         max_summary_chars: int = 6000,
     ) -> None:
         self.limit_tokens = max(256, int(limit_tokens or 131072))
         self.reserve_tokens = max(0, int(reserve_tokens))
         self.high_water = min(0.99, max(0.5, float(high_water)))
+        self.rollover_ratio = min(self.high_water, max(0.5, float(rollover_ratio)))
         self.low_water = min(self.high_water - 0.05, max(0.1, float(low_water)))
         self.max_summary_chars = max(500, int(max_summary_chars))
         self._messages: list[dict[str, Any]] = []
         self._system = ""
         self.compactions = 0
         self.last_compacted_count = 0
+        # Prefix-cache bookkeeping: the system + kept messages form a stable
+        # prefix until a compaction changes it.  ``needs_prefill`` tells the
+        # agent that the inference provider should be warmed again (best effort;
+        # actual KV-cache reuse depends on the provider).
+        self.prefix_epoch = 0
+        self.needs_prefill = False
+        self.prefill_count = 0
+        self.evicted_images = 0
+        self.evicted_tool_results = 0
 
     # -- configuration / stats -------------------------------------------
 
@@ -177,6 +188,11 @@ class ContextWindow:
         self._messages = []
         self.compactions = 0
         self.last_compacted_count = 0
+        self.prefix_epoch = 0
+        self.needs_prefill = False
+        self.prefill_count = 0
+        self.evicted_images = 0
+        self.evicted_tool_results = 0
 
     def clear(self) -> None:
         self.reset()
@@ -192,6 +208,13 @@ class ContextWindow:
             "targetTokens": self.target_tokens,
             "compactions": self.compactions,
             "lastCompactedCount": self.last_compacted_count,
+            "rolloverRatio": self.rollover_ratio,
+            "prefixEpoch": self.prefix_epoch,
+            "needsPrefill": self.needs_prefill,
+            "prefillCount": self.prefill_count,
+            "evictedImages": self.evicted_images,
+            "evictedToolResults": self.evicted_tool_results,
+            "usageRatio": round(self.usage_ratio(), 4),
         }
 
     # -- message mutation -------------------------------------------------
@@ -252,25 +275,60 @@ class ContextWindow:
         msgs = self._messages if messages is None else messages
         return estimate_text_tokens(self._system) + sum(estimate_message_tokens(m) for m in msgs)
 
-    def should_compact(self, system_prompt: str | None = None) -> bool:
+    def _total_tokens(self, system_prompt: str | None = None) -> int:
         system = self._system if system_prompt is None else str(system_prompt or "")
-        total = estimate_text_tokens(system) + sum(estimate_message_tokens(m) for m in self._messages)
-        return total > self.high_water_tokens
+        return estimate_text_tokens(system) + sum(estimate_message_tokens(m) for m in self._messages)
+
+    def usage_ratio(self, system_prompt: str | None = None) -> float:
+        return self._total_tokens(system_prompt) / max(1, self.budget_tokens)
+
+    def should_compact(self, system_prompt: str | None = None) -> bool:
+        return self._total_tokens(system_prompt) > self.high_water_tokens
+
+    def should_rollover(self, system_prompt: str | None = None) -> bool:
+        """Whether an idle rollover should compact to the low-water target."""
+        return self._total_tokens(system_prompt) >= int(self.budget_tokens * self.rollover_ratio)
+
+    def mark_prefilled(self) -> None:
+        self.needs_prefill = False
+        self.prefill_count += 1
+
+    def set_rollover_ratio(self, ratio: float) -> None:
+        value = float(ratio)
+        if 0.5 <= value <= self.high_water:
+            self.rollover_ratio = value
 
     # -- compaction -------------------------------------------------------
 
-    def _summarize(self, evicted: list[dict[str, Any]]) -> str:
+    @staticmethod
+    def _image_count(message: dict[str, Any]) -> int:
+        content = message.get("content")
+        if not isinstance(content, list):
+            return 0
+        return sum(
+            1
+            for part in content
+            if isinstance(part, dict) and str(part.get("type") or "") in ("image_url", "input_image", "image")
+        )
+
+    def _summarize(self, evicted: list[dict[str, Any]], *, max_chars: int | None = None) -> str:
+        limit_total = max(120, int(max_chars or self.max_summary_chars))
         lines: list[str] = []
+        image_total = 0
+        tool_total = 0
         for message in evicted:
             role = str(message.get("role") or "")
             content = _text_of(message.get("content"))
+            images = self._image_count(message)
+            image_total += images
             if role == "user":
-                if content.strip():
-                    limit = 900 if not lines else 380
-                    lines.append("[用户] " + _truncate(content, limit))
+                if content.strip() or images:
+                    limit = 1200 if not lines else 500
+                    suffix = f"（含截图 ×{images}；截图保存在历史目录，可用 recall_history 查询）" if images else ""
+                    lines.append("[用户] " + _truncate(content, limit) + suffix)
             elif role == "assistant":
                 if content.strip():
-                    lines.append("[助手] " + _truncate(content, 320))
+                    lines.append("[助手] " + _truncate(content, 480))
                 calls = message.get("tool_calls")
                 if isinstance(calls, list):
                     for call in calls:
@@ -281,40 +339,56 @@ class ContextWindow:
                         raw_args = fn.get("arguments") if fn else call.get("arguments")
                         if isinstance(raw_args, dict):
                             raw_args = str(raw_args)
-                        lines.append(f"[工具调用] {name} {_truncate(raw_args or '', 180)}")
+                        lines.append(f"[工具调用] {name} {_truncate(raw_args or '', 320)}")
             elif role in ("tool", "function"):
                 name = str(message.get("name") or "tool")
-                lines.append(f"[工具结果] {name}: {_truncate(content, 220)}")
+                tool_total += 1
+                lines.append(f"[工具结果] {name}: {_truncate(content, 700)}")
+        self._last_evicted_images = image_total
+        self._last_evicted_tools = tool_total
         if not lines:
             return "（较早的对话没有可保留的文字内容。）"
         text = "\n".join(lines)
-        if len(text) <= self.max_summary_chars:
+        if len(text) <= limit_total:
             return text
+        marker = "\n…（中间省略）…\n"
         # Preserve the beginning (the original goal) and the newest old lines.
-        head_budget = max(300, self.max_summary_chars // 3)
-        tail_budget = max(300, self.max_summary_chars - head_budget - 64)
+        head_budget = max(40, min(limit_total // 3, 300 if limit_total >= 900 else limit_total // 3))
+        tail_budget = max(40, limit_total - head_budget - len(marker))
         head = text[:head_budget].rstrip()
-        tail = text[-tail_budget:].lstrip()
-        return f"{head}\n…（中间省略）…\n{tail}"
+        tail = text[-tail_budget:].lstrip() if tail_budget > 0 else ""
+        out = f"{head}{marker}{tail}" if tail else head
+        return out[:limit_total]
 
-    def compact(self) -> bool:
-        """Compress older messages if the window is above its high-water mark."""
-        system_tokens = estimate_text_tokens(self._system)
-        if system_tokens + sum(estimate_message_tokens(m) for m in self._messages) <= self.high_water_tokens:
+    def compact(self, *, force: bool = False) -> bool:
+        """Compress older messages.
+
+        Normal high-water compaction keeps the recent tail (starting at a user
+        message, so tool calls and results stay paired).  ``force=True`` is used
+        by idle rollover to compact at 85% even though the 90% high-water mark
+        has not been crossed yet; it never creates an empty tail.
+        """
+        total_tokens = self._total_tokens()
+        if not force and total_tokens <= self.high_water_tokens:
+            return False
+        if force and total_tokens <= int(self.budget_tokens * self.rollover_ratio):
             return False
         if len(self._messages) <= 2:
             return False
         msgs = self._messages
         target = max(256, self.target_tokens)
-        # Find a safe tail start: always a user message, so assistant
-        # tool_calls and their tool results are never separated.
+        # Reserve room for the summary itself, then choose a safe tail start:
+        # always a user message, so assistant tool_calls and tool results are
+        # never separated.
+        summary_budget = min(self.max_summary_chars, max(160, target // 3))
+        tail_target = max(128, target - summary_budget - MESSAGE_OVERHEAD)
         total = 0
         candidate: int | None = None
         i = len(msgs) - 1
         while i >= 0:
             message = msgs[i]
             cost = estimate_message_tokens(message)
-            if total + cost > target and candidate is not None:
+            if total + cost > tail_target and candidate is not None:
                 break
             total += cost
             if message.get("role") == "user":
@@ -328,7 +402,7 @@ class ContextWindow:
         tail = msgs[candidate:]
         if not evicted or not tail:
             return False
-        summary_text = self._summarize(evicted)
+        summary_text = self._summarize(evicted, max_chars=max(200, summary_budget - 40))
         summary_message = {
             "role": "user",
             "content": (
@@ -338,10 +412,19 @@ class ContextWindow:
         self._messages = [summary_message] + tail
         self.compactions += 1
         self.last_compacted_count = len(evicted)
+        self.evicted_images += getattr(self, "_last_evicted_images", 0)
+        self.evicted_tool_results += getattr(self, "_last_evicted_tools", 0)
+        self.prefix_epoch += 1
+        self.needs_prefill = True
         return True
 
     def compact_if_needed(self) -> bool:
         return self.should_compact() and self.compact()
+
+    def rollover(self) -> bool:
+        """Idle rollover: compact at 85% to the low-water target and mark the
+        prefix dirty so the caller can re-prefill the provider cache."""
+        return self.should_rollover() and self.compact(force=True)
 
     # -- diagnostics ------------------------------------------------------
 

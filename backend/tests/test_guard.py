@@ -190,24 +190,27 @@ def test_evaluate_unique_denied_items():
     assert "mystery" in describe_denials(batch)
 
 
-def test_approval_detail_numbers_and_truncates_lines():
-    items = [
-        GuardItem(kind="tool", verb="run_bash", args={"command": f"echo {i}"}, raw="run_bash " + "x" * 600)
-        for i in range(45)
-    ]
+def test_approval_detail_shows_full_labels():
+    long_label = "run_bash " + "x" * 600
+    items = [GuardItem(kind="tool", verb="run_bash", args={"command": f"echo {i}"}, raw=long_label) for i in range(45)]
     batch = evaluate(items)
-    detail = batch.approval_detail(max_lines=10, max_chars=2000)
-    assert detail.startswith("1. run_bash ")
-    assert "… 另有 35 项" in detail
-    assert len(detail) <= 2000
+    detail = batch.approval_detail()
+    assert detail.startswith("1. [run] run_bash ")
+    assert long_label in detail
+    assert detail.count("run_bash ") == 45
+    assert len(detail) > len(long_label) * 2
+    capped = batch.approval_detail(max_lines=10, max_chars=2000)
+    assert capped.startswith("1. [run] run_bash ")
+    assert "… 另有 35 项" in capped
+    assert len(capped) <= 2000
 
 
-def test_approval_detail_shortens_long_label():
+def test_approval_detail_keeps_long_label_untruncated_by_default():
     item = GuardItem(kind="ui", verb="type", args={"text": "x" * 700}, raw="type " + "y" * 700)
     batch = evaluate([item])
     detail = batch.approval_detail()
-    assert detail.endswith("…")
-    assert len(detail.splitlines()[0]) <= 123
+    assert detail == "1. [send] type " + "y" * 700
+    assert detail.endswith("y" * 700)
 
 
 def test_approval_message_uses_ask_text_when_present():

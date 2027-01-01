@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
+import sys
+import threading
+import time
+import types
 import unittest
 import wave
 from types import SimpleNamespace
@@ -249,6 +254,263 @@ class RemoteTTSCTests(unittest.IsolatedAsyncioTestCase):
             await tts._play_wav(data)
         to_thread.assert_awaited_once()
         self.assertEqual(to_thread.await_args.args[1], data)
+
+
+def _fake_winsound() -> types.ModuleType:
+    mod = types.ModuleType("winsound")
+    mod.SND_FILENAME = 0x00020000
+    mod.SND_ASYNC = 0x0001
+    mod.calls = []
+    mod.lock = threading.Lock()
+    mod.started = threading.Event()
+
+    def PlaySound(sound, flags):  # noqa: N802 - mimic the winsound API
+        with mod.lock:
+            mod.calls.append((sound, flags))
+        if sound is not None:
+            mod.started.set()
+
+    mod.PlaySound = PlaySound
+    return mod
+
+
+def _fake_sounddevice() -> types.ModuleType:
+    mod = types.ModuleType("sounddevice")
+    mod.calls = []
+    mod.started = threading.Event()
+
+    def play(samples, rate=None):  # noqa: N802
+        mod.calls.append(("play", rate))
+        mod.started.set()
+
+    def stop():  # noqa: N802
+        mod.calls.append(("stop",))
+
+    mod.play = play
+    mod.stop = stop
+    return mod
+
+
+class _FakeLocalProc:
+    """Fake asyncio subprocess: speaks forever until terminated/killed."""
+
+    def __init__(self, *, pid: int | None = None) -> None:
+        self.pid = pid
+        self.returncode = None
+        self.terminate_calls = 0
+        self.kill_calls = 0
+        self.communicate_started = asyncio.Event()
+        self._exited = asyncio.Event()
+
+    def terminate(self) -> None:
+        self.terminate_calls += 1
+        self.returncode = -15
+        self._exited.set()
+
+    def kill(self) -> None:
+        self.kill_calls += 1
+        self.returncode = -9
+        self._exited.set()
+
+    async def wait(self) -> int:
+        await self._exited.wait()
+        return int(self.returncode)
+
+    async def communicate(self, data):
+        self.communicate_started.set()
+        await self._exited.wait()
+        return b"", b""
+
+
+class TTSStopTests(unittest.IsolatedAsyncioTestCase):
+    def _local(self) -> TTSClient:
+        return TTSClient(FakeConfig({"ttsMode": "local"}))
+
+    def _remote(self, **voice) -> TTSClient:
+        return TTSClient(FakeConfig({"ttsMode": "remote", "ttsEndpoint": "https://tts.example.com/v1", **voice}))
+
+    async def test_local_stop_terminates_process_and_speak_returns_quickly(self):
+        tts = self._local()
+        proc = _FakeLocalProc()
+        with (
+            mock.patch("app.tts.sys.platform", "win32"),
+            mock.patch("app.tts._find_powershell", return_value="powershell.exe"),
+            mock.patch("asyncio.create_subprocess_exec", mock.AsyncMock(return_value=proc)),
+        ):
+            task = asyncio.create_task(tts.speak("这是一段很长的朗读文本"))
+            # Wait until _speak_local is blocked in communicate().
+            await asyncio.wait_for(proc.communicate_started.wait(), timeout=1.0)
+            self.assertFalse(task.done())
+            started = time.monotonic()
+            await asyncio.wait_for(tts.stop(), timeout=1.0)
+            await asyncio.wait_for(task, timeout=1.0)
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.0, "stop() must not wait for the fake 90s local timeout")
+        self.assertGreaterEqual(proc.terminate_calls + proc.kill_calls, 1)
+        self.assertTrue(tts.cancelled)
+        self.assertFalse(tts.active)
+        self.assertIsNone(tts._proc)
+        self.assertIsNone(tts._current)
+
+    async def test_local_stop_kills_windows_process_tree(self):
+        tts = self._local()
+        proc = _FakeLocalProc(pid=424242)
+        taskkill = mock.AsyncMock()
+        with (
+            mock.patch("app.tts.sys.platform", "win32"),
+            mock.patch("app.tts._find_powershell", return_value="powershell.exe"),
+            mock.patch("app.tts._taskkill_tree", new=taskkill),
+            mock.patch("asyncio.create_subprocess_exec", mock.AsyncMock(return_value=proc)),
+        ):
+            task = asyncio.create_task(tts.speak("hello"))
+            await asyncio.wait_for(proc.communicate_started.wait(), timeout=1.0)
+            await asyncio.wait_for(tts.stop(), timeout=1.0)
+            await asyncio.wait_for(task, timeout=1.0)
+        taskkill.assert_awaited_once_with(424242)
+        self.assertGreaterEqual(proc.terminate_calls + proc.kill_calls, 1)
+
+    async def test_local_preempted_speak_is_terminated_without_error(self):
+        tts = self._local()
+        procs = [_FakeLocalProc(), _FakeLocalProc()]
+        exec_mock = mock.AsyncMock(side_effect=procs)
+        with (
+            mock.patch("app.tts.sys.platform", "win32"),
+            mock.patch("app.tts._find_powershell", return_value="powershell.exe"),
+            mock.patch("asyncio.create_subprocess_exec", exec_mock),
+        ):
+            first = asyncio.create_task(tts.speak("first"))
+            await asyncio.wait_for(procs[0].communicate_started.wait(), timeout=1.0)
+            second = asyncio.create_task(tts.speak("second"))
+            await asyncio.wait_for(procs[1].communicate_started.wait(), timeout=1.0)
+            self.assertGreaterEqual(procs[0].terminate_calls + procs[0].kill_calls, 1)
+            self.assertEqual(procs[1].terminate_calls, 0)
+            await asyncio.wait_for(tts.stop(), timeout=1.0)
+            await asyncio.wait_for(asyncio.gather(first, second), timeout=1.0)
+        self.assertGreaterEqual(procs[1].terminate_calls + procs[1].kill_calls, 1)
+        self.assertTrue(tts.cancelled)
+
+    async def test_speak_after_stop_resets_cancelled_state(self):
+        tts = self._local()
+        await tts.stop()
+        self.assertTrue(tts.cancelled)
+        proc = SimpleNamespace(returncode=0)
+        calls = {}
+
+        async def fake_communicate(data):
+            calls["data"] = data
+            return b"", b""
+
+        proc.communicate = fake_communicate
+        with (
+            mock.patch("app.tts.sys.platform", "win32"),
+            mock.patch("app.tts._find_powershell", return_value="powershell.exe"),
+            mock.patch("asyncio.create_subprocess_exec", mock.AsyncMock(return_value=proc)),
+        ):
+            await tts.speak("again")
+        self.assertEqual(calls["data"], "again".encode("utf-8"))
+        self.assertFalse(tts.cancelled)
+        self.assertFalse(tts.active)
+
+    async def test_stop_during_remote_fetch_returns_quickly(self):
+        tts = self._remote()
+        entered = asyncio.Event()
+
+        async def slow_post(self_client, url, headers=None, json=None, **kwargs):
+            entered.set()
+            await asyncio.sleep(10)
+
+        with mock.patch("httpx.AsyncClient.post", new=slow_post):
+            task = asyncio.create_task(tts.speak("hello"))
+            await asyncio.wait_for(entered.wait(), timeout=1.0)
+            started = time.monotonic()
+            await asyncio.wait_for(tts.stop(), timeout=1.0)
+            await asyncio.wait_for(task, timeout=1.0)
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.0)
+        self.assertTrue(tts.cancelled)
+        self.assertFalse(tts.active)
+
+    async def test_remote_playback_is_interrupted_by_stop_windows(self):
+        tts = self._remote()
+        fake = _fake_winsound()
+        long_wav = _wav_bytes(rate=8000, seconds=5.0)
+        with (
+            mock.patch("app.tts._playback_is_windows", return_value=True),
+            mock.patch.dict(sys.modules, {"winsound": fake}),
+            mock.patch.object(TTSClient, "_remote_wav", new=mock.AsyncMock(return_value=long_wav)),
+        ):
+            task = asyncio.create_task(tts.speak("hello"))
+            self.assertTrue(
+                await asyncio.wait_for(asyncio.to_thread(fake.started.wait, 2.0), timeout=3.0),
+                "winsound playback did not start",
+            )
+            started = time.monotonic()
+            await asyncio.wait_for(tts.stop(), timeout=2.0)
+            await asyncio.wait_for(task, timeout=2.0)
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.5, "stop() must not wait for the remaining 5s audio")
+        starts = [(sound, flags) for sound, flags in fake.calls if sound is not None]
+        self.assertEqual(len(starts), 1)
+        self.assertTrue(starts[0][1] & fake.SND_FILENAME)
+        self.assertTrue(starts[0][1] & fake.SND_ASYNC)
+        self.assertFalse(os.path.exists(starts[0][0]), "temporary WAV must be cleaned up")
+        self.assertIn((None, 0), fake.calls, "stop() must call winsound.PlaySound(None, 0)")
+        self.assertTrue(tts.cancelled)
+
+    async def test_remote_playback_is_interrupted_by_stop_sounddevice(self):
+        tts = self._remote()
+        fake = _fake_sounddevice()
+        long_wav = _wav_bytes(rate=8000, seconds=3.0)
+        with (
+            mock.patch("app.tts._playback_is_windows", return_value=False),
+            mock.patch.dict(sys.modules, {"sounddevice": fake}),
+            mock.patch.object(TTSClient, "_remote_wav", new=mock.AsyncMock(return_value=long_wav)),
+        ):
+            task = asyncio.create_task(tts.speak("hello"))
+            self.assertTrue(
+                await asyncio.wait_for(asyncio.to_thread(fake.started.wait, 2.0), timeout=3.0),
+                "sounddevice playback did not start",
+            )
+            started = time.monotonic()
+            await asyncio.wait_for(tts.stop(), timeout=2.0)
+            await asyncio.wait_for(task, timeout=2.0)
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.5, "stop() must not wait for the remaining 3s audio")
+        self.assertTrue(any(call[0] == "play" for call in fake.calls))
+        self.assertTrue(any(call[0] == "stop" for call in fake.calls), "stop() must call sounddevice.stop()")
+        self.assertTrue(tts.cancelled)
+
+    async def test_concurrent_speaks_do_not_overlap(self):
+        tts = self._remote()
+        state = {"active": 0, "max_active": 0, "starts": 0}
+        first_playing = asyncio.Event()
+
+        async def fake_wav(self_client, text):
+            return _wav_bytes()
+
+        async def fake_play(self_client, data):
+            state["active"] += 1
+            state["starts"] += 1
+            state["max_active"] = max(state["max_active"], state["active"])
+            first_playing.set()
+            try:
+                await asyncio.sleep(0.1)
+            finally:
+                state["active"] -= 1
+
+        with (
+            mock.patch.object(TTSClient, "_remote_wav", new=fake_wav),
+            mock.patch.object(TTSClient, "_play_wav", new=fake_play),
+        ):
+            first = asyncio.create_task(tts.speak("hello 0"))
+            await asyncio.wait_for(first_playing.wait(), timeout=2.0)
+            second = asyncio.create_task(tts.speak("hello 1"))
+            await asyncio.sleep(0.02)
+            third = asyncio.create_task(tts.speak("hello 2"))
+            await asyncio.wait_for(asyncio.gather(first, second, third), timeout=5.0)
+        self.assertEqual(state["max_active"], 1, "two speak() calls played at the same time")
+        self.assertEqual(state["starts"], 3)
+        self.assertFalse(tts.active)
 
 
 class AgentTTSTests(unittest.IsolatedAsyncioTestCase):

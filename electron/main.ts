@@ -36,6 +36,7 @@ import {
   cloneDefaultConfig,
   isAgentState,
   normalizeConfig,
+  normalizeConfigPatch,
   normalizeVoiceEvent,
   type AgentState,
   type Appearance,
@@ -108,6 +109,34 @@ function log(...args: unknown[]): void {
     .map((a) => (a instanceof Error ? a.message : typeof a === 'string' ? a : JSON.stringify(a)))
     .join(' ');
   console.log(`[main] ${text}`);
+}
+
+/** Force the Electron main process to end on Windows.
+
+ * Node/Electron's in-process reallyExit/process.exit/process.kill(SIGKILL)
+ * calls have been observed to leave the packaged main process alive after the
+ * quit handler ran. A detached `taskkill /F` against our own PID goes through
+ * TerminateProcess from a separate process and is the reliable last resort.
+ */
+function forceTerminateSelf(): void {
+  log('forceExit: begin pid=', process.pid);
+  if (process.platform === 'win32') {
+    log('forceExit: taskkill begin');
+    try {
+      const killer = spawn('C:/Windows/System32/taskkill.exe', ['/pid', String(process.pid), '/F'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      killer.stdout?.on('data', (chunk) => log('forceExit: taskkill out', String(chunk)));
+      killer.stderr?.on('data', (chunk) => log('forceExit: taskkill err', String(chunk)));
+      killer.on('error', (err) => log('forceExit: taskkill error', err));
+      killer.on('exit', (code, sig) => log('forceExit: taskkill exit', code, sig));
+      return;
+    } catch (err) {
+      log('forceExit: taskkill threw', err);
+    }
+  }
+  process.exit(0);
 }
 
 function resolveAsset(name: string): string {
@@ -1206,6 +1235,11 @@ function relayout(): void {
 function refreshTrayMenu(): void {
   if (!tray || tray.isDestroyed()) return;
   const voiceOn = voiceState?.enabled ?? false;
+  const ttsMode = currentConfig?.voice.ttsMode ?? 'off';
+  const setTtsMode = (mode: 'off' | 'local' | 'remote'): void => {
+    const ok = brain.send({ type: 'set_config', patch: { voice: { ttsMode: mode } } });
+    if (!ok) notifyOffline('本地服务尚未连接，语音播报设置尚未生效');
+  };
   const template: MenuItemConstructorOptions[] = [
     { label: barWin?.isVisible() ? '隐藏浮条' : '显示浮条', click: () => toggleBar() },
     ...(shortcutRegistered
@@ -1219,6 +1253,24 @@ function refreshTrayMenu(): void {
       click: () => {
         brain.send({ type: 'set_config', patch: { voice: { enabled: !voiceOn } } });
       },
+    },
+    {
+      label: '语音播报',
+      submenu: [
+        { label: '关闭', type: 'radio', checked: ttsMode === 'off', click: () => setTtsMode('off') },
+        {
+          label: '本地（Windows SAPI）',
+          type: 'radio',
+          checked: ttsMode === 'local',
+          click: () => setTtsMode('local'),
+        },
+        {
+          label: '远程（/audio/speech）',
+          type: 'radio',
+          checked: ttsMode === 'remote',
+          click: () => setTtsMode('remote'),
+        },
+      ],
     },
     {
       label: '停止当前任务',
@@ -1339,6 +1391,7 @@ function applyBrainConfig(raw: unknown, synthesized = false): void {
   configReceived = true;
   clearConfigTimer();
   const cfg = normalizeConfig(raw);
+  if (voiceState?.provider) cfg.voice.provider = voiceState.provider;
   if (synthesized) {
     cfg.appearance = { ...settings.appearance };
     if (!currentConfig && !voiceState) cfg.voice.enabled = true;
@@ -1355,6 +1408,7 @@ function applyBrainConfig(raw: unknown, synthesized = false): void {
     emitBar('appearance', { ...settings.appearance });
   }
   emitBar('config', { type: 'config', config: cfg });
+  refreshTrayMenu();
 }
 
 function handleOverlayOp(op: OverlayOp): void {
@@ -1379,16 +1433,17 @@ function handleBrainMessage(msg: Record<string, unknown>): void {
   if (!type) return;
   switch (type) {
     case 'hello': {
+      if (msg.voice && typeof msg.voice === 'object') {
+        const voice = normalizeVoiceEvent(msg.voice, true);
+        voiceState = voice;
+        if (currentConfig && voice.provider) currentConfig.voice.provider = voice.provider;
+        emitBar('voice', voice);
+        refreshTrayMenu();
+      }
       if (msg.config && typeof msg.config === 'object') applyBrainConfig(msg.config);
       if (isAgentState(msg.state)) {
         agentState = { state: msg.state, detail: '' };
         emitBar('state', { type: 'state', state: msg.state });
-      }
-      if (msg.voice && typeof msg.voice === 'object') {
-        const voice = normalizeVoiceEvent(msg.voice, true);
-        voiceState = voice;
-        emitBar('voice', voice);
-        refreshTrayMenu();
       }
       return;
     }
@@ -1408,6 +1463,7 @@ function handleBrainMessage(msg: Record<string, unknown>): void {
     case 'voice': {
       const voice = normalizeVoiceEvent(msg, voiceState?.enabled ?? true);
       voiceState = voice;
+      if (currentConfig && voice.provider) currentConfig.voice.provider = voice.provider;
       emitBar('voice', voice);
       refreshTrayMenu();
       return;
@@ -1466,67 +1522,7 @@ function asObject(value: unknown): Record<string, unknown> | null {
 }
 
 function sanitizePatch(input: unknown): ConfigPatch | null {
-  const src = asObject(input);
-  if (!src) return null;
-  const patch: ConfigPatch = {};
-
-  const llm = asObject(src.llm);
-  if (llm) {
-    const out: NonNullable<ConfigPatch['llm']> = {};
-    if (typeof llm.baseUrl === 'string') out.baseUrl = llm.baseUrl.trim();
-    if (typeof llm.model === 'string') out.model = llm.model.trim();
-    if (typeof llm.apiKey === 'string') out.apiKey = llm.apiKey;
-    if (typeof llm.timeoutS === 'number' && Number.isFinite(llm.timeoutS)) out.timeoutS = llm.timeoutS;
-    if (Object.keys(out).length > 0) patch.llm = out;
-  }
-
-  const voice = asObject(src.voice);
-  if (voice) {
-    const out: NonNullable<ConfigPatch['voice']> = {};
-    if (typeof voice.enabled === 'boolean') out.enabled = voice.enabled;
-    if (voice.asrMode === 'local' || voice.asrMode === 'remote') out.asrMode = voice.asrMode;
-    if (typeof voice.language === 'string') out.language = voice.language.trim();
-    if (typeof voice.asrEndpoint === 'string') out.asrEndpoint = voice.asrEndpoint.trim();
-    if (typeof voice.asrModel === 'string') out.asrModel = voice.asrModel.trim();
-    if (typeof voice.asrKey === 'string') out.asrKey = voice.asrKey;
-    if (Object.keys(out).length > 0) patch.voice = out;
-  }
-
-  const brainPatch = asObject(src.brain);
-  if (brainPatch) {
-    const out: NonNullable<ConfigPatch['brain']> = {};
-    for (const key of ['screenMaxEdge', 'jpegQuality', 'maxSteps', 'inactivityLockS'] as const) {
-      const value = brainPatch[key];
-      if (typeof value === 'number' && Number.isFinite(value)) out[key] = value;
-    }
-    for (const key of ['reflection'] as const) {
-      const value = brainPatch[key];
-      if (typeof value === 'boolean') out[key] = value;
-    }
-    if (Object.keys(out).length > 0) patch.brain = out;
-  }
-
-  const appearance = asObject(src.appearance);
-  if (appearance) {
-    const out: NonNullable<ConfigPatch['appearance']> = {};
-    if (appearance.theme === 'auto' || appearance.theme === 'dark' || appearance.theme === 'light') {
-      out.theme = appearance.theme;
-    }
-    if (appearance.position === 'top' || appearance.position === 'bottom') out.position = appearance.position;
-    if (Object.keys(out).length > 0) patch.appearance = out;
-  }
-
-  const shortcut = asObject(src.shortcut);
-  if (shortcut && typeof shortcut.toggle === 'string' && shortcut.toggle.trim()) {
-    patch.shortcut = { toggle: shortcut.toggle.trim() };
-  }
-
-  const overlay = asObject(src.overlay);
-  if (overlay && typeof overlay.ttl === 'number' && Number.isFinite(overlay.ttl)) {
-    patch.overlay = { ttl: overlay.ttl };
-  }
-
-  return Object.keys(patch).length > 0 ? patch : null;
+  return normalizeConfigPatch(input);
 }
 
 function sanitizeTestPayload(input: unknown): TestLlmPayload {
@@ -1665,11 +1661,7 @@ function handleCommand(name: string, args: unknown[]): void {
         } catch {
           /* ignore */
         }
-        const hardExit = (process as unknown as { reallyExit?: (code: number) => never }).reallyExit;
-        if (typeof hardExit === 'function') {
-          hardExit.call(process, 0);
-        }
-        process.exit(0);
+        forceTerminateSelf();
       }, 50);
       return;
     }
@@ -1893,11 +1885,17 @@ async function runSmoke(): Promise<void> {
   }
   quitting = true;
   allowQuit = true;
-  try {
-    app.exit(0);
-  } catch {
-    /* ignore */
-  }
+  // Smoke is a headless capture run. Electron's app.exit() has been observed
+  // to stall on Windows after the tray/window handlers ran; use the same
+  // synchronous cleanup + Node hard-exit primitive as the explicit quit path.
+  setTimeout(() => {
+    try {
+      brain.killSync();
+    } catch {
+      /* ignore */
+    }
+    forceTerminateSelf();
+  }, 50);
 }
 
 /* ------------------------------------------------------------------ */

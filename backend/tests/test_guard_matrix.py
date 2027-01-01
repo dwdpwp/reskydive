@@ -214,18 +214,20 @@ def test_approval_detail_numbering_and_overflow(count):
     lines = detail.splitlines()
     if count <= 40:
         assert len(lines) == count
-        assert lines[0] == "1. click 0 1"
+        assert lines[0] == "1. [move] click 0 1"
     else:
         assert "另有" in detail
         assert len(lines) == 41
 
 
-def test_approval_detail_truncates_long_labels_and_total_chars():
+def test_approval_detail_shows_full_labels_and_optional_total_chars():
     items = [GuardItem("ui", "click", {}, "x" * 300) for _ in range(3)]
     batch = evaluate(items)
     detail = batch.approval_detail()
-    for line in detail.splitlines():
-        assert len(line) <= 130
+    lines = detail.splitlines()
+    assert len(lines) == 3
+    assert lines[0] == "1. [move] " + "x" * 300
+    assert all(len(line) > 300 for line in lines)
     huge = batch.approval_detail(max_chars=20)
     assert len(huge) <= 20
     assert huge.endswith("…")

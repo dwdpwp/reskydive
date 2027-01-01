@@ -41,6 +41,21 @@ SECRET_KEYS: dict[tuple[str, str], str] = {
     ("voice", "ttsKey"): "voice.ttsKey",
 }
 
+# Secrets are bound to the connection parameters they authenticate.  When any
+# of these parameters changes, the old secret must not be silently reused for
+# a different endpoint/provider: it is cleared unless the same update carries
+# an explicit non-empty replacement.
+SECRET_BINDINGS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("llm", "apiKey"): ("provider", "protocol", "baseUrl"),
+    ("voice", "asrKey"): ("asrMode", "asrEndpoint", "asrModel"),
+    ("voice", "realtimeKey"): ("realtimeProvider", "realtimeEndpoint", "realtimeModel"),
+    ("voice", "ttsKey"): ("ttsMode", "ttsEndpoint", "ttsModel"),
+}
+LLM_CONNECTION_FIELDS: tuple[str, ...] = ("provider", "protocol", "baseUrl")
+
+REVIEW_MODES = frozenset({"matters", "all", "never"})
+DEFAULT_REVIEW_MODE = "matters"
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "llm": {
         "provider": "custom",
@@ -70,6 +85,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "ttsModel": "",
         "ttsVoice": "",
         "ttsKey": "",
+        "earlyPartial": False,
+        "wakeWord": "",
     },
     "brain": {
         "screenMaxEdge": 1280,
@@ -78,13 +95,20 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reflection": True,
         "inactivityLockS": 600,
         "contextWindowTokens": 131072,
+        "contextRolloverPct": 85,
+        "prefillOnRollover": True,
         "approvalTimeoutS": 120,
+        "proactiveScreenWatch": False,
+        "proactiveIntervalS": 5,
+        "proactiveChangeRatioPct": 3,
+        "proactiveCooldownS": 30,
     },
     "browser": {
         "enabled": True,
         "timeoutS": 20,
         "maxPages": 1,
     },
+    "guard": {"reviewMode": "matters"},
     "appearance": {"theme": "auto", "position": "top"},
     "shortcut": {"toggle": "Alt+Space"},
     "overlay": {"ttl": 60000},
@@ -342,11 +366,25 @@ class ConfigStore:
         brain["maxSteps"] = int(_clamp(int(brain["maxSteps"]), 1, 20))
         brain["inactivityLockS"] = int(_clamp(int(brain["inactivityLockS"]), 0, 86400))
         brain["contextWindowTokens"] = int(_clamp(int(brain.get("contextWindowTokens", 131072)), 4096, 2000000))
+        brain["contextRolloverPct"] = int(_clamp(int(brain.get("contextRolloverPct", 85)), 50, 90))
+        brain["prefillOnRollover"] = bool(brain.get("prefillOnRollover", True))
         brain["approvalTimeoutS"] = int(_clamp(int(brain.get("approvalTimeoutS", 120)), 1, 600))
+        brain["proactiveScreenWatch"] = bool(brain.get("proactiveScreenWatch", False))
+        brain["proactiveIntervalS"] = int(_clamp(int(brain.get("proactiveIntervalS", 5)), 1, 300))
+        brain["proactiveChangeRatioPct"] = int(_clamp(int(brain.get("proactiveChangeRatioPct", 3)), 1, 100))
+        brain["proactiveCooldownS"] = int(_clamp(int(brain.get("proactiveCooldownS", 30)), 0, 3600))
+        voice["earlyPartial"] = bool(voice.get("earlyPartial", False))
+        voice["wakeWord"] = _str(voice.get("wakeWord", ""))[:80]
         browser = c["browser"]
         browser["enabled"] = bool(browser.get("enabled", True))
         browser["timeoutS"] = int(_clamp(int(browser.get("timeoutS", 20)), 1, 120))
         browser["maxPages"] = int(_clamp(int(browser.get("maxPages", 1)), 1, 4))
+        guard = c.setdefault("guard", {})
+        if not isinstance(guard, dict):
+            guard = {}
+            c["guard"] = guard
+        if guard.get("reviewMode") not in REVIEW_MODES:
+            guard["reviewMode"] = DEFAULT_REVIEW_MODE
         if c["appearance"].get("theme") not in ("auto", "dark", "light"):
             c["appearance"]["theme"] = "auto"
         if c["appearance"].get("position") not in ("top", "bottom"):
@@ -422,9 +460,12 @@ class ConfigStore:
                     "ttsModel": c["voice"]["ttsModel"],
                     "ttsVoice": c["voice"]["ttsVoice"],
                     "ttsKeySet": bool(c["voice"]["ttsKey"]),
+                    "earlyPartial": bool(c["voice"]["earlyPartial"]),
+                    "wakeWord": c["voice"]["wakeWord"],
                 },
                 "brain": dict(c["brain"]),
                 "browser": dict(c["browser"]),
+                "guard": {"reviewMode": c["guard"]["reviewMode"]},
                 "appearance": dict(c["appearance"]),
                 "shortcut": dict(c["shortcut"]),
                 "overlay": dict(c["overlay"]),
@@ -436,7 +477,13 @@ class ConfigStore:
             return []
         changed: list[str] = []
         secret_updates: dict[str, str] = {}
+        explicit_secrets: set[tuple[str, str]] = set()
         with self._lock:
+            connections_before = {
+                (section, secret_key): tuple(self._cfg[section].get(field) for field in fields)
+                for (section, secret_key), fields in SECRET_BINDINGS.items()
+            }
+            llm_before = tuple(self._cfg["llm"].get(field) for field in LLM_CONNECTION_FIELDS)
             for section, defaults in DEFAULT_CONFIG.items():
                 incoming = patch.get(section)
                 if not isinstance(incoming, dict):
@@ -453,9 +500,10 @@ class ConfigStore:
                             continue
                         if not isinstance(value, str):
                             continue
-                        if value == "":
-                            continue  # empty means "do not change"
-                        new = "" if value == SECRET_CLEAR else value.strip()
+                        text = value.strip()
+                        if text == "":
+                            continue  # empty (or blank) means "do not change"
+                        new = "" if text == SECRET_CLEAR else text
                         if new != old:
                             name = SECRET_KEYS[(section, key)]
                             if self._secret_store is not None:
@@ -465,6 +513,10 @@ class ConfigStore:
                                     log.error("无法保存密钥 %s: %s", name, exc)
                                     continue
                             secret_updates[name] = new
+                        explicit_secrets.add((section, key))
+                    elif section == "guard" and key == "reviewMode":
+                        if isinstance(value, str) and value in REVIEW_MODES:
+                            new = value
                     elif key == "enabled" and section == "voice":
                         if isinstance(value, bool):
                             if value and self.voice_env_disabled:
@@ -487,8 +539,35 @@ class ConfigStore:
                         changed.append(f"{section}.{key}")
             if changed:
                 self._normalize()
-                if secret_updates:
-                    # store already contains the new values; nothing else to do here
-                    pass
+            # A secret is bound to the connection parameters it authenticates:
+            # when those change and no explicit replacement was provided in the
+            # same patch, clear the old secret from both memory and SecretStore.
+            for (section, key), fields in SECRET_BINDINGS.items():
+                if (section, key) in explicit_secrets:
+                    continue
+                before = connections_before[(section, key)]
+                after = tuple(self._cfg[section].get(field) for field in fields)
+                if after == before:
+                    continue
+                if not self._cfg[section].get(key):
+                    continue
+                name = SECRET_KEYS[(section, key)]
+                if self._secret_store is not None:
+                    try:
+                        self._secret_store.set(name, "")
+                    except (SecretStoreError, OSError) as exc:
+                        log.error("无法清除绑定密钥 %s: %s", name, exc)
+                self._cfg[section][key] = ""
+                path = f"{section}.{key}"
+                if path not in changed:
+                    changed.append(path)
+            # Opensky semantics: changing the LLM connection while reviewMode
+            # is "never" must not silently carry that mode to another backend.
+            llm_after = tuple(self._cfg["llm"].get(field) for field in LLM_CONNECTION_FIELDS)
+            if self._cfg["guard"]["reviewMode"] == "never" and llm_after != llm_before:
+                self._cfg["guard"]["reviewMode"] = DEFAULT_REVIEW_MODE
+                if "guard.reviewMode" not in changed:
+                    changed.append("guard.reviewMode")
+            if changed:
                 self._save()
         return changed

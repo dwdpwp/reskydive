@@ -145,6 +145,69 @@ class ContextWindowTests(unittest.TestCase):
             tokens, estimate_text_tokens("SYSTEM") + estimate_message_tokens({"role": "user", "content": "hi"}) - 2
         )
 
+    def test_rollover_compacts_before_high_water_and_marks_prefix_dirty(self):
+        ctx = self._context(limit=1200, reserve=100)
+        ctx.set_system("SYSTEM")
+        # Fill to between the 85% rollover threshold and the 80% high-water
+        # (constructor clamps rollover to high_water); use a separate context
+        # with default high water for realistic numbers.
+        ctx = ContextWindow(1200, reserve_tokens=100, high_water=0.90, rollover_ratio=0.85, low_water=0.50)
+        ctx.set_system("SYSTEM")
+        ctx.add_user("开始")
+        for i in range(8):
+            ctx.add_user(f"步骤 {i} " + "细节" * 28)
+            ctx.add_assistant("已完成 " + "说明" * 22)
+        self.assertGreaterEqual(ctx.usage_ratio(), 0.85)
+        self.assertLessEqual(ctx.usage_ratio(), 0.90)
+        self.assertTrue(ctx.should_rollover())
+        self.assertFalse(ctx.should_compact())
+        self.assertTrue(ctx.needs_prefill is False)
+        self.assertTrue(ctx.rollover())
+        self.assertEqual(ctx.compactions, 1)
+        self.assertTrue(ctx.needs_prefill)
+        self.assertGreaterEqual(ctx.prefix_epoch, 1)
+        self.assertLessEqual(ctx.usage_ratio(), 0.60)  # approximate low-water target
+        ctx.mark_prefilled()
+        self.assertFalse(ctx.needs_prefill)
+        self.assertEqual(ctx.prefill_count, 1)
+
+    def test_rollover_does_not_run_below_threshold(self):
+        ctx = self._context(limit=4000)
+        ctx.add_user("hello")
+        ctx.add_assistant("world")
+        self.assertFalse(ctx.should_rollover())
+        self.assertFalse(ctx.rollover())
+        self.assertEqual(ctx.compactions, 0)
+
+    def test_summary_keeps_more_tool_evidence_and_counts_images(self):
+        ctx = self._context(limit=1000, reserve=100)
+        ctx.add_user("旧任务 " + "内容" * 20, images=[b"\xff\xd8fakejpeg"])
+        call_id = "call_x"
+        ctx.add_assistant(
+            "",
+            [
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": "browser", "arguments": '{"action":"type","text":"hello"}'},
+                }
+            ],
+        )
+        ctx.add_tool(call_id, "browser", "done: " + "A" * 1500)
+        for i in range(8):
+            ctx.add_user(f"新消息 {i} " + "较新" * 40)
+            ctx.add_assistant(f"新回答 {i} " + "说明" * 40)
+        full_summary = ctx._summarize(ctx.messages(), max_chars=6000)
+        self.assertIn("工具调用", full_summary)
+        self.assertIn("browser", full_summary)
+        self.assertIn("含截图", full_summary)
+        self.assertIn("done: ", full_summary)
+        self.assertTrue(ctx.compact_if_needed())
+        summary = ctx.messages()[0]["content"]
+        self.assertIn("含截图", summary)
+        self.assertGreaterEqual(ctx.evicted_images, 1)
+        self.assertGreaterEqual(ctx.evicted_tool_results, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -281,7 +281,13 @@ def test_cleanup_screenshots_age(store, args, expected_deleted):
     for i in range(2):
         path = root / f"old{i}.jpg"
         path.write_bytes(b"x" * 100)
-        stamp = now - (10 * 86400 if i == 0 else 0)
+        # Keep both mtimes away from the age cutoff itself: the recent file is
+        # an hour old, not created "right now".  With max_age_days=0 the cutoff
+        # is taken inside cleanup_screenshots() a few microseconds after
+        # ``now``; a file stamped at ``now`` can compare equal to that cutoff
+        # on coarse filesystems/clocks and survive (Windows timestamp
+        # granularity), which made the expected deletion count flaky.
+        stamp = now - (10 * 86400 if i == 0 else 3600)
         os.utime(path, (stamp, stamp))
     result = store.cleanup_screenshots(max_age_days=args[0], max_total_bytes=args[1])
     assert result["deleted"] == expected_deleted

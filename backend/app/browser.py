@@ -411,7 +411,10 @@ def _windows_browser_candidates(env: Mapping[str, str]) -> list[Path]:
     for root, parts in entries:
         if not root or not root.strip():
             continue
-        candidates.append(Path(root, *parts))
+        # Keep Windows separators even when these candidates are resolved on a
+        # non-Windows test host (the resolver is cross-platform unit-testable).
+        root_text = str(root).rstrip("\\/")
+        candidates.append(Path(root_text + "\\" + "\\".join(parts)))
     return candidates
 
 

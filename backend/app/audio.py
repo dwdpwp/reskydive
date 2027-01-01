@@ -293,6 +293,37 @@ def pcm16_to_wav(pcm16: bytes, rate: int = SAMPLE_RATE) -> bytes:
     return buf.getvalue()
 
 
+def implicit_realtime_provider(voice: dict[str, Any]) -> str | None:
+    """When the frontend/API chooses remote mode with a live-style model or a
+    ws(s) endpoint, upgrade to realtime without requiring a second hidden flag.
+
+    This makes the existing "在线识别" form usable for OpenAI Realtime /
+    Gemini Live (the settings hint already mentions gpt-live/gemini-live):
+    entering a model containing ``live``/``realtime`` or a ``ws(s)`` endpoint
+    routes to the realtime codec.  Explicit ``realtimeEnabled`` continues to
+    take precedence; ordinary HTTP ASR model names stay on the HTTP path.
+    """
+    if realtime_requested(voice):
+        return None
+    raw_mode = str(voice.get("asrMode") or "local").strip().lower() or "local"
+    if raw_mode not in ("http", "remote"):
+        return None
+    endpoint = str(voice.get("asrEndpoint") or "").strip().lower()
+    model = str(voice.get("asrModel") or "").strip()
+    model_low = model.lower()
+    looks_ws = endpoint.startswith(("ws://", "wss://"))
+    looks_live = (
+        bool(model) and ("live" in model_low or "realtime" in model_low) and not model_low.startswith("funaudiollm")
+    )
+    if not (looks_ws or looks_live):
+        return None
+    if "gemini" in model_low or "generativelanguage" in endpoint or "gemini" in endpoint:
+        return "gemini-live"
+    if looks_ws and not looks_live:
+        return "stream"
+    return "openai-realtime"
+
+
 def resolve_voice_target(voice: dict[str, Any]) -> tuple[str, str]:
     """Resolve ``(mode, provider)`` for a voice config mapping.
 
@@ -313,6 +344,9 @@ def resolve_voice_target(voice: dict[str, Any]) -> tuple[str, str]:
         raise AudioConfigError(
             f"不支持的实时语音提供方：{voice.get('realtimeProvider')!r}（支持 openai、gemini、stream、off）"
         )
+    implicit = implicit_realtime_provider(voice)
+    if implicit:
+        return "remote", implicit
     raw_mode = str(voice.get("asrMode") or "local").strip().lower() or "local"
     if raw_mode == "local":
         return "local", "local"
@@ -325,7 +359,7 @@ def resolve_voice_target(voice: dict[str, Any]) -> tuple[str, str]:
 
 def _guess_mode(voice: dict[str, Any]) -> str:
     """Best-effort mode label for error states before a target is resolved."""
-    if realtime_requested(voice):
+    if realtime_requested(voice) or implicit_realtime_provider(voice):
         return "remote"
     raw_mode = str(voice.get("asrMode") or "local").strip().lower() or "local"
     return "remote" if raw_mode in ("http", "remote") else "local"
@@ -336,6 +370,9 @@ def _guess_provider(voice: dict[str, Any]) -> str:
     if realtime_requested(voice):
         provider = normalize_realtime_provider(voice.get("realtimeProvider"))
         return provider or "off"
+    implicit = implicit_realtime_provider(voice)
+    if implicit:
+        return implicit
     raw_mode = str(voice.get("asrMode") or "local").strip().lower() or "local"
     if raw_mode in ("http", "remote"):
         return "http"
@@ -1182,6 +1219,11 @@ class VoiceService:
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._cancel_download = threading.Event()
+        # External playback (TTS) gate: while set, capture/VAD/ASR entries
+        # discard microphone input instead of treating it as user speech.
+        self._external_playback = threading.Event()
+        self._external_playback_reason = ""
+        self._mute_epoch = 0
         self._generation = 0
         self._running_sig: tuple[Any, ...] | None = None
         self._prepare_lock = threading.Lock()
@@ -1240,6 +1282,7 @@ class VoiceService:
         self._rt_last_partial_emitted = ""
         self._rt_timer: threading.Timer | None = None
         self._rt_send_buffer = bytearray()
+        self._rt_suppress_events = False
 
         # Tunables / test seams.
         self._partial_interval_s = PARTIAL_INTERVAL_S
@@ -1329,6 +1372,69 @@ class VoiceService:
     @property
     def provider(self) -> str:
         return self._provider
+
+    @property
+    def is_externally_muted(self) -> bool:
+        """True while external playback (e.g. TTS) is muting microphone input."""
+        return self._external_playback.is_set()
+
+    @property
+    def external_playback_reason(self) -> str:
+        return self._external_playback_reason
+
+    def set_external_playback(self, active: bool, *, reason: str = "tts") -> None:
+        """Pause/resume microphone-driven recognition around external playback.
+
+        Thread-safe: callable from the event loop or any worker thread, before
+        the service starts, while it runs, or across reload/stop/start.  The
+        capture device is never stopped or restarted; frames are read and
+        discarded while muted.  Both transitions bump the mute epoch so the
+        VAD/ASR worker threads reset their utterance state and any result
+        derived from muted/pre-mute audio is dropped even if already queued.
+        """
+        active = bool(active)
+        reason_text = str(reason or "tts")
+        notify_stop = False
+        with self._state_lock:
+            was_active = self._external_playback.is_set()
+            if active == was_active:
+                if active:
+                    self._external_playback_reason = reason_text
+                return
+            if active:
+                self._external_playback.set()
+                self._external_playback_reason = reason_text
+                notify_stop = bool(self._listening_active or self._speaking)
+            else:
+                self._external_playback.clear()
+                self._external_playback_reason = ""
+            self._mute_epoch += 1
+            # Invalidate utterance bookkeeping now so loop callbacks already
+            # queued (partials/finals/listening) cannot leak through.
+            self._reset_for_external_playback_locked()
+            epoch = self._mute_epoch
+        if active and notify_stop:
+            self._call_soon(self._deliver_listening, self._generation, False, epoch)
+
+    def _playback_blocked(self, epoch: int | None = None) -> bool:
+        """True when audio input must be discarded (muted or stale epoch)."""
+        if self._external_playback.is_set():
+            return True
+        return epoch is not None and epoch != self._mute_epoch
+
+    def _reset_for_external_playback_locked(self) -> None:
+        """Reset utterance state; caller holds ``_state_lock``."""
+        self._speaking = False
+        self._active_utt_id = None
+        self._listening_active = False
+        self._last_partial_utt = None
+        self._last_partial_emit = ""
+        with self._partial_lock:
+            self._partial_busy = False
+        self._reset_realtime_state()
+        # Realtime server events (late partial/final for a pre-mute segment)
+        # stay ignored until a fresh local utterance begins after resume.
+        self._rt_suppress_events = True
 
     # -- thread-safe dispatch ------------------------------------------------
 
@@ -2029,6 +2135,11 @@ class VoiceService:
                         continue
                     attempt = 0
                     frame_count += 1
+                    if self._external_playback.is_set():
+                        # External playback (e.g. TTS) is active: keep draining
+                        # the device but discard frames so the assistant's own
+                        # voice can never be captured as user input.
+                        continue
                     if frame_count % LEVEL_EVERY_FRAMES == 0:
                         samples = pcm16_to_float_samples(pcm)
                         rms, level = rms_level(samples)
@@ -2055,9 +2166,12 @@ class VoiceService:
                 self._close_stream(stream)
 
     def _enqueue_frame(self, pcm: bytes) -> None:
+        if self._external_playback.is_set():
+            return
+        tagged = (self._mute_epoch, pcm)
         q = self._frame_queue
         try:
-            q.put_nowait(pcm)
+            q.put_nowait(tagged)
         except queue.Full:
             # Drop the oldest queued frame to bound latency; capture never blocks.
             try:
@@ -2065,9 +2179,26 @@ class VoiceService:
             except queue.Empty:
                 pass
             try:
-                q.put_nowait(pcm)
+                q.put_nowait(tagged)
             except queue.Full:
                 pass
+
+    @staticmethod
+    def _drain_queue(q: Any) -> None:
+        """Drop every queued item; keep a pipeline stop sentinel (``None``)."""
+        while True:
+            try:
+                item = q.get_nowait()
+            except queue.Empty:
+                return
+            except Exception:  # noqa: BLE001
+                return
+            if item is None:
+                try:
+                    q.put_nowait(None)
+                except Exception:  # noqa: BLE001
+                    pass
+                return
 
     def _emit_audio(self, level: float, speaking: bool, rms: float) -> None:
         try:
@@ -2118,13 +2249,43 @@ class VoiceService:
         )
         fallback_used = False
         window_bytes = VAD_WINDOW_SAMPLES * 2
+        last_epoch = self._mute_epoch
         while not stop_event.is_set() and gen == self._generation:
+            epoch = self._mute_epoch
+            if epoch != last_epoch:
+                # Mute state changed: drop any partially built utterance and
+                # reset VAD/segmenter state before consuming new audio.
+                last_epoch = epoch
+                segmenter.reset()
+                reset = getattr(vad, "reset", None)
+                if callable(reset):
+                    try:
+                        reset()
+                    except Exception:  # noqa: BLE001
+                        pass
+                if self._external_playback.is_set():
+                    self._drain_queue(self._frame_queue)
+            if self._external_playback.is_set():
+                self._drain_queue(self._frame_queue)
+                stop_event.wait(0.02)
+                continue
             try:
                 frame = self._frame_queue.get(timeout=0.1)
             except queue.Empty:
                 continue
+            frame_epoch: int | None = None
+            if isinstance(frame, tuple) and len(frame) == 2 and isinstance(frame[0], int):
+                frame_epoch, frame = frame
             if frame is None or gen != self._generation:
                 break
+            if (
+                self._external_playback.is_set()
+                or self._mute_epoch != last_epoch
+                or (frame_epoch is not None and frame_epoch != self._mute_epoch)
+            ):
+                # Frame raced with a mute transition or was captured under an
+                # old epoch; let the loop head reset before accepting audio.
+                continue
             try:
                 flags = vad.process(frame)
             except Exception as exc:  # noqa: BLE001
@@ -2147,6 +2308,9 @@ class VoiceService:
                         flags = None
             if not flags:
                 continue
+            if self._external_playback.is_set() or self._mute_epoch != last_epoch:
+                # Mute transitioned while the VAD was running: discard results.
+                continue
             for idx, speech in enumerate(flags):
                 window = frame[idx * window_bytes : (idx + 1) * window_bytes]
                 if not window:
@@ -2162,44 +2326,50 @@ class VoiceService:
         self._notice(text)
 
     def _dispatch_action(self, gen: int, action: UtteranceAction) -> None:
+        if self._external_playback.is_set():
+            return
+        epoch = self._mute_epoch
         kind = action.kind
         utt = action.utt_id
         audio = action.audio
         is_realtime = self._provider in ACTIVE_REALTIME_PROVIDERS
         if kind == "begin":
             self._speaking = True
-            self._call_soon(self._deliver_listening, gen, True)
+            self._call_soon(self._deliver_listening, gen, True, epoch)
             if is_realtime:
                 self._rt_send_buffer = bytearray(audio)
-                self._rt_flush_send_buffer(gen, force=False)
-                self._call_soon(self._rt_utterance_begin, gen)
+                self._rt_flush_send_buffer(gen, force=False, epoch=epoch)
+                self._call_soon(self._rt_utterance_begin, gen, epoch)
             else:
                 self._active_utt_id = utt
         elif kind == "frame":
             if is_realtime:
                 self._rt_send_buffer.extend(audio)
-                self._rt_flush_send_buffer(gen, force=False)
+                self._rt_flush_send_buffer(gen, force=False, epoch=epoch)
         elif kind == "partial":
             if not is_realtime and self._supports_partial:
                 with self._partial_lock:
                     if not self._partial_busy:
                         self._partial_busy = True
-                        self._asr_queue.put(("partial", utt, audio))
+                        self._asr_queue.put(("partial", utt, audio, epoch))
         elif kind == "end":
             self._speaking = False
-            self._call_soon(self._deliver_listening, gen, False)
+            self._call_soon(self._deliver_listening, gen, False, epoch)
             if is_realtime:
-                self._rt_flush_send_buffer(gen, force=True)
-                self._call_soon(self._rt_schedule_commit, gen)
-                self._call_soon(self._rt_utterance_end, gen)
+                self._rt_flush_send_buffer(gen, force=True, epoch=epoch)
+                self._call_soon(self._rt_schedule_commit, gen, epoch)
+                self._call_soon(self._rt_utterance_end, gen, epoch)
             else:
                 if self._active_utt_id == utt:
                     self._active_utt_id = None
-                self._asr_queue.put(("final", utt, audio))
+                self._asr_queue.put(("final", utt, audio, epoch))
 
     # -- realtime send plumbing (VAD thread -> loop) ---------------------------
 
-    def _rt_flush_send_buffer(self, gen: int, *, force: bool) -> None:
+    def _rt_flush_send_buffer(self, gen: int, *, force: bool, epoch: int | None = None) -> None:
+        if self._playback_blocked(epoch):
+            self._rt_send_buffer = bytearray()
+            return
         buf = self._rt_send_buffer
         if not buf:
             return
@@ -2207,18 +2377,18 @@ class VoiceService:
             return
         data = bytes(buf)
         buf.clear()
-        self._call_soon(self._rt_schedule_audio, gen, data)
+        self._call_soon(self._rt_schedule_audio, gen, data, epoch)
 
-    def _rt_schedule_audio(self, gen: int, data: bytes) -> None:
-        if gen != self._generation:
+    def _rt_schedule_audio(self, gen: int, data: bytes, epoch: int | None = None) -> None:
+        if gen != self._generation or self._playback_blocked(epoch):
             return
         conn = self._rt_connection
         if conn is None or not data:
             return
         self._spawn_rt_task(conn.send_audio(data))
 
-    def _rt_schedule_commit(self, gen: int) -> None:
-        if gen != self._generation:
+    def _rt_schedule_commit(self, gen: int, epoch: int | None = None) -> None:
+        if gen != self._generation or self._playback_blocked(epoch):
             return
         conn = self._rt_connection
         if conn is None:
@@ -2260,10 +2430,12 @@ class VoiceService:
     # -- realtime callbacks (any thread -> loop) -------------------------------
 
     def _rt_on_partial(self, text: str) -> None:
-        self._call_soon(self._handle_rt_partial, self._generation, str(text))
+        self._call_soon(self._handle_rt_partial, self._generation, str(text), self._mute_epoch)
 
     def _rt_on_final(self, text: str) -> None:
-        self._call_soon(self._handle_rt_final, self._generation, str(text))
+        # Events arriving while muted carry the post-mute epoch but are still
+        # discarded by _rt_suppress_events until a fresh utterance begins.
+        self._call_soon(self._handle_rt_final, self._generation, str(text), self._mute_epoch)
 
     def _rt_on_state(self, ready: bool, error: str | None) -> None:
         self._call_soon(self._handle_rt_state, self._generation, bool(ready), error)
@@ -2311,10 +2483,15 @@ class VoiceService:
         self._rt_last_partial = ""
         self._rt_last_partial_emitted = ""
         self._rt_send_buffer = bytearray()
+        self._rt_suppress_events = False
 
-    def _rt_utterance_begin(self, gen: int) -> None:
+    def _rt_utterance_begin(self, gen: int, epoch: int | None = None) -> None:
         if gen != self._generation:
             return
+        if self._playback_blocked(epoch):
+            self._rt_suppress_events = True
+            return
+        self._rt_suppress_events = False
         self._rt_segment_active = True
         self._rt_segment_committed = False
         if self._rt_utt_id is not None:
@@ -2324,14 +2501,14 @@ class VoiceService:
             self._rt_cancel_timer()
             self._rt_utt_id = None
             self._rt_awaiting_late = True
-            self._deliver_rt_final(prev, self._rt_last_partial)
+            self._deliver_rt_final(prev, self._rt_last_partial, self._mute_epoch)
         else:
             self._rt_awaiting_late = False
         self._rt_alloc_utt()
         self._rt_has_fresh_signal = True
 
-    def _rt_utterance_end(self, gen: int) -> None:
-        if gen != self._generation:
+    def _rt_utterance_end(self, gen: int, epoch: int | None = None) -> None:
+        if gen != self._generation or self._playback_blocked(epoch):
             return
         self._rt_segment_active = False
         self._rt_segment_committed = True
@@ -2342,17 +2519,19 @@ class VoiceService:
         timer = threading.Timer(
             self._realtime_final_timeout,
             self._rt_timer_fired,
-            args=(gen, utt_id),
+            args=(gen, utt_id, self._mute_epoch),
         )
         timer.daemon = True
         self._rt_timer = timer
         timer.start()
 
-    def _rt_timer_fired(self, gen: int, utt_id: int) -> None:
-        self._call_soon(self._handle_rt_fallback, gen, utt_id)
+    def _rt_timer_fired(self, gen: int, utt_id: int, epoch: int | None = None) -> None:
+        self._call_soon(self._handle_rt_fallback, gen, utt_id, epoch)
 
-    def _handle_rt_fallback(self, gen: int, utt_id: int) -> None:
-        if gen != self._generation:
+    def _handle_rt_fallback(self, gen: int, utt_id: int, epoch: int | None = None) -> None:
+        if gen != self._generation or self._playback_blocked(epoch):
+            return
+        if self._rt_suppress_events:
             return
         if self._rt_utt_id != utt_id:
             return
@@ -2360,10 +2539,14 @@ class VoiceService:
         self._rt_utt_id = None
         self._rt_awaiting_late = True
         self._rt_has_fresh_signal = False
-        self._deliver_rt_final(utt_id, self._rt_last_partial)
+        self._deliver_rt_final(utt_id, self._rt_last_partial, epoch)
 
-    def _handle_rt_partial(self, gen: int, text: str) -> None:
-        if gen != self._generation:
+    def _handle_rt_partial(self, gen: int, text: str, epoch: int | None = None) -> None:
+        if gen != self._generation or self._playback_blocked(epoch):
+            return
+        if self._rt_suppress_events:
+            # No fresh local utterance since TTS resumed: this is a late event
+            # for a pre-mute (or muted) segment and must not reach the Agent.
             return
         cleaned = clean_asr_text(text)
         if not cleaned:
@@ -2379,8 +2562,10 @@ class VoiceService:
             self._rt_last_partial_emitted = cleaned
             self._invoke_partial(cleaned)
 
-    def _handle_rt_final(self, gen: int, text: str) -> None:
-        if gen != self._generation:
+    def _handle_rt_final(self, gen: int, text: str, epoch: int | None = None) -> None:
+        if gen != self._generation or self._playback_blocked(epoch):
+            return
+        if self._rt_suppress_events:
             return
         cleaned = clean_asr_text(text)
         if self._rt_utt_id is None:
@@ -2399,19 +2584,25 @@ class VoiceService:
         self._rt_awaiting_late = False
         self._rt_has_fresh_signal = False
         self._rt_last_partial = cleaned
-        self._deliver_rt_final(utt_id, cleaned)
+        self._deliver_rt_final(utt_id, cleaned, epoch)
 
-    def _deliver_rt_final(self, utt_id: int, text: str) -> None:
+    def _deliver_rt_final(self, utt_id: int, text: str, epoch: int | None = None) -> None:
         if utt_id in self._delivered_final_ids:
+            return
+        if self._playback_blocked(epoch):
             return
         self._delivered_final_ids.add(utt_id)
         if len(self._delivered_final_ids) > 128:
             self._delivered_final_ids = set(sorted(self._delivered_final_ids)[-64:])
-        self._clear_transient_error()
+        self._clear_transient_error(None, epoch)
         self._invoke_final_text(clean_asr_text(text))
 
-    def _clear_transient_error(self) -> None:
+    def _clear_transient_error(self, gen: int | None = None, epoch: int | None = None) -> None:
         """Clear a previous ASR error after a successful final delivery."""
+        if gen is not None and gen != self._generation:
+            return
+        if self._playback_blocked(epoch):
+            return
         if self._error is not None and not self._capture_error_active:
             self._error = None
             self._publish_voice()
@@ -2430,7 +2621,16 @@ class VoiceService:
                 if job[0] == "partial":
                     self._clear_partial_busy(gen)
                 continue
-            kind, utt_id, audio = job
+            kind = job[0]
+            utt_id = job[1]
+            audio = job[2]
+            job_epoch = job[3] if len(job) > 3 else None
+            if self._playback_blocked(job_epoch):
+                # Job belongs to audio captured before a TTS mute transition
+                # (or arrived while muted): discard it without recognizing.
+                if kind == "partial":
+                    self._clear_partial_busy(gen)
+                continue
             recognizer = self._recognizer
             if kind == "partial":
                 text = ""
@@ -2441,8 +2641,13 @@ class VoiceService:
                         log.warning("partial ASR failed: %s", self._format_error(exc))
                         text = ""
                 self._clear_partial_busy(gen)
-                if text and gen == self._generation and not stop_event.is_set():
-                    self._call_soon(self._deliver_partial, gen, utt_id, str(text))
+                if (
+                    text
+                    and gen == self._generation
+                    and not stop_event.is_set()
+                    and not self._playback_blocked(job_epoch)
+                ):
+                    self._call_soon(self._deliver_partial, gen, utt_id, str(text), job_epoch)
             else:
                 text = ""
                 error_text: str | None = None
@@ -2453,14 +2658,14 @@ class VoiceService:
                         text = recognizer.final(audio)
                     except Exception as exc:  # noqa: BLE001
                         error_text = str(exc) if isinstance(exc, AsrError) else f"{type(exc).__name__}: {exc}"
-                if gen != self._generation or stop_event.is_set():
+                if gen != self._generation or stop_event.is_set() or self._playback_blocked(job_epoch):
                     continue
                 if error_text is not None:
-                    self._call_soon(self._report_asr_error, gen, error_text)
+                    self._call_soon(self._report_asr_error, gen, error_text, job_epoch)
                     text = ""
                 else:
-                    self._call_soon(self._clear_transient_error)
-                self._call_soon(self._deliver_final, gen, utt_id, str(text or ""))
+                    self._call_soon(self._clear_transient_error, gen, job_epoch)
+                self._call_soon(self._deliver_final, gen, utt_id, str(text or ""), job_epoch)
 
     def _clear_partial_busy(self, gen: int) -> None:
         if gen != self._generation:
@@ -2468,8 +2673,8 @@ class VoiceService:
         with self._partial_lock:
             self._partial_busy = False
 
-    def _report_asr_error(self, gen: int, message: str) -> None:
-        if gen != self._generation:
+    def _report_asr_error(self, gen: int, message: str, epoch: int | None = None) -> None:
+        if gen != self._generation or self._playback_blocked(epoch):
             return
         cleaned = sanitize_error_text(message, secrets=self._active_secrets(), limit=400).replace("\n", " ").strip()
         self._error = cleaned or "语音识别失败"
@@ -2478,14 +2683,18 @@ class VoiceService:
 
     # -- result delivery (loop thread) ------------------------------------------
 
-    def _deliver_listening(self, gen: int, active: bool) -> None:
+    def _deliver_listening(self, gen: int, active: bool, epoch: int | None = None) -> None:
         if gen != self._generation:
+            return
+        if epoch is not None and epoch != self._mute_epoch:
+            return
+        if active and self._external_playback.is_set():
             return
         self._listening_active = bool(active)
         self._invoke_listening(bool(active))
 
-    def _deliver_partial(self, gen: int, utt_id: int, text: str) -> None:
-        if gen != self._generation:
+    def _deliver_partial(self, gen: int, utt_id: int, text: str, epoch: int | None = None) -> None:
+        if gen != self._generation or self._playback_blocked(epoch):
             return
         # Suppress partials for an utterance that has been superseded by a newer
         # one. When no utterance is active (the utterance just ended and its
@@ -2503,8 +2712,8 @@ class VoiceService:
         self._last_partial_emit = cleaned
         self._invoke_partial(cleaned)
 
-    def _deliver_final(self, gen: int, utt_id: int, text: str) -> None:
-        if gen != self._generation:
+    def _deliver_final(self, gen: int, utt_id: int, text: str, epoch: int | None = None) -> None:
+        if gen != self._generation or self._playback_blocked(epoch):
             return
         if utt_id in self._delivered_final_ids:
             return

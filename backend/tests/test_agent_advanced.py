@@ -123,7 +123,7 @@ class NativeAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(approvals), 1)
         self.assertIn("click 120 240", approvals[0]["detail"])
         # Default message (there was no ask) and a numbered detail line.
-        self.assertEqual(approvals[0]["detail"], "1. click 120 240")
+        self.assertEqual(approvals[0]["detail"], "1. [move] click 120 240")
         self.assertTrue(any("reskydive" in str(e.get("message", "")).lower() for e in approvals))
 
         # Say transcript is the visible assistant reply.
@@ -197,7 +197,7 @@ class NativeAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self._wait_for(lambda: any(e["type"] == "approval" for e in self.h.events)))
         event = next(e for e in self.h.events if e["type"] == "approval")
         self.assertEqual(event["message"], "Reskydive 想执行下面的操作，请确认是否允许。")
-        self.assertEqual(event["detail"], "1. click 100 100")
+        self.assertEqual(event["detail"], "1. [move] click 100 100")
         self.assertEqual(agent.state, "approval")
         self.assertEqual(self.h.input.calls, [])
         agent.handle_message({"type": "approval_response", "id": event["id"], "allow": True})
